@@ -36,3 +36,19 @@ class FeedbackScreenTextTest {
         assertEquals(true, b.startsWith("Submitted Jan 1, 1970, 3:00"))
     }
 }
+
+class CapTextTest {
+    @Test fun underCapUnchanged() = assertEquals("hello", capText("hello"))
+    @Test fun emptyStaysEmpty() = assertEquals("", capText(""))
+    @Test fun oversizeTruncatedToCap() = assertEquals(2000, capText("a".repeat(2500)).length)
+    @Test fun neverSplitsSurrogatePair() {
+        val s = "a".repeat(1999) + "😀" + "b"
+        val out = capText(s)
+        assertEquals(1999, out.length)
+        assertEquals(false, out.last().isHighSurrogate())
+    }
+    @Test fun pairFullyInsideIsKept() {
+        val s = "a".repeat(1998) + "😀" + "b"
+        assertEquals(2000, capText(s).length)
+    }
+}

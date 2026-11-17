@@ -3,13 +3,13 @@ package com.wyltek.wallet.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +41,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +64,7 @@ import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.QType
 import com.wyltek.wallet.feedback.Question
 import com.wyltek.wallet.feedback.blockReason
+import com.wyltek.wallet.feedback.capText
 import com.wyltek.wallet.feedback.submitLabel
 import com.wyltek.wallet.feedback.submittedLine
 import com.wyltek.wallet.ui.theme.CardBackground
@@ -76,20 +79,20 @@ private const val COMMENT_SUFFIX: String = "_comment"
 private val RATING_CHIPS: List<String> = listOf("1", "2", "3", "4", "5", "N/O")
 
 /** One entry in the scrolling list; questions are keyed by id so a rejected one can be scrolled to. */
-private sealed interface Row {
+private sealed interface ListEntry {
     val key: String
-    data class Header(val schema: FeedbackSchema) : Row { override val key = "header" }
-    data object ProfileCard : Row { override val key = "profile" }
-    data class SectionTitle(val index: Int, val title: String, val intro: String?) : Row { override val key = "section-$index" }
-    data class Ask(val question: Question) : Row { override val key = "q-${question.id}" }
+    data class Header(val schema: FeedbackSchema) : ListEntry { override val key = "header" }
+    data object ProfileCard : ListEntry { override val key = "profile" }
+    data class SectionTitle(val index: Int, val title: String, val intro: String?) : ListEntry { override val key = "section-$index" }
+    data class Ask(val question: Question) : ListEntry { override val key = "q-${question.id}" }
 }
 
-private fun rowsFor(schema: FeedbackSchema): List<Row> = buildList {
-    add(Row.Header(schema))
-    add(Row.ProfileCard)
+private fun rowsFor(schema: FeedbackSchema): List<ListEntry> = buildList {
+    add(ListEntry.Header(schema))
+    add(ListEntry.ProfileCard)
     schema.sections.forEachIndexed { i, s ->
-        add(Row.SectionTitle(i, s.title, s.intro))
-        s.questions.forEach { add(Row.Ask(it)) }
+        add(ListEntry.SectionTitle(i, s.title, s.intro))
+        s.questions.forEach { add(ListEntry.Ask(it)) }
     }
 }
 
@@ -98,11 +101,11 @@ private fun rowsFor(schema: FeedbackSchema): List<Row> = buildList {
 fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel) {
     val state: FeedbackUiState by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
-    val rows: List<Row> = remember(state.schema) { rowsFor(state.schema) }
+    val rows: List<ListEntry> = remember(state.schema) { rowsFor(state.schema) }
     val listState = rememberLazyListState()
     var showDebug by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
     LaunchedEffect(state.message) {
         val m: String? = state.message
         if (m != null) {
@@ -113,12 +116,13 @@ fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel) {
     LaunchedEffect(state.badKey) {
         val bad: String? = state.badKey
         if (bad != null) {
-            val index: Int = rows.indexOfFirst { it is Row.Ask && it.question.id == bad }
+            val index: Int = rows.indexOfFirst { it is ListEntry.Ask && it.question.id == bad }
             if (index >= 0) listState.animateScrollToItem(index)
         }
     }
 
     Scaffold(
+        modifier = Modifier.imePadding(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -143,10 +147,10 @@ fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel) {
         ) {
             items(rows.size, key = { rows[it].key }) { i ->
                 when (val row = rows[i]) {
-                    is Row.Header -> HeaderBlock(row.schema)
-                    Row.ProfileCard -> ProfileCard(state.profile, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
-                    is Row.SectionTitle -> SectionHeader(row.title, row.intro)
-                    is Row.Ask -> QuestionCard(
+                    is ListEntry.Header -> HeaderBlock(row.schema)
+                    ListEntry.ProfileCard -> ProfileCard(state.profile, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
+                    is ListEntry.SectionTitle -> SectionHeader(row.title, row.intro)
+                    is ListEntry.Ask -> QuestionCard(
                         question = row.question,
                         schema = state.schema,
                         answers = state.answers,
@@ -204,7 +208,9 @@ private fun ProfileCard(profile: MerchantProfile?, onLongPress: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CardBackground),
         border = BorderStroke(1.dp, CardBorder),
-        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = onLongPress)
+        modifier = Modifier.fillMaxWidth().then(
+            if (FeedbackDebugHooks.ENABLED) Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress) else Modifier
+        )
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (profile == null) {
@@ -243,8 +249,9 @@ private fun QuestionCard(
             val id: String = question.id
             when (question.type) {
                 QType.TEXT -> BoundedTextField(
-                    description = question.label,
-                    stateText = (answers.values[id] as? Answer.Text)?.value.orEmpty(),
+                    fieldKey = id,
+                    label = "Your answer",
+                    initial = (answers.values[id] as? Answer.Text)?.value.orEmpty(),
                     onChange = { raw -> onEdit { it.withText(id, raw) } }
                 )
                 QType.RATING -> {
@@ -266,10 +273,10 @@ private fun QuestionCard(
                         }
                     )
                     if (question.comment) {
-                        Text("Example or comment", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                         BoundedTextField(
-                            description = question.label + " example or comment",
-                            stateText = (answers.values[id + COMMENT_SUFFIX] as? Answer.Text)?.value.orEmpty(),
+                            fieldKey = id + COMMENT_SUFFIX,
+                            label = "Example or comment",
+                            initial = (answers.values[id + COMMENT_SUFFIX] as? Answer.Text)?.value.orEmpty(),
                             onChange = { raw -> onEdit { it.withText(id + COMMENT_SUFFIX, raw) } }
                         )
                     }
@@ -293,8 +300,8 @@ private fun QuestionCard(
                     )
                 }
                 QType.COUNT -> CountField(
-                    description = question.label,
-                    stateValue = (answers.values[id] as? Answer.Count)?.value,
+                    fieldKey = id,
+                    initial = (answers.values[id] as? Answer.Count)?.value,
                     onChange = { raw -> onEdit { it.withCount(id, raw) } }
                 )
             }
@@ -311,7 +318,7 @@ private fun ChipGroup(
     onTap: (option: String, selected: Boolean) -> Unit,
 ) {
     FlowRow(
-        modifier = Modifier.fillMaxWidth().selectableGroup().semantics { contentDescription = description },
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         options.forEach { opt ->
@@ -320,29 +327,26 @@ private fun ChipGroup(
                 selected = selected,
                 onClick = { onTap(opt, selected) },
                 label = { Text(opt) },
+                modifier = Modifier.semantics { contentDescription = "$description: $opt" },
             )
         }
     }
 }
 
-/** Free text capped at [MAX_TEXT]. Local text keeps the cursor steady; state only overrides it when it genuinely differs. */
+/** Free text capped at [MAX_TEXT]. The field owns its text while it exists; state is never written back into it. */
 @Composable
-private fun BoundedTextField(description: String, stateText: String, onChange: (String) -> Unit) {
-    var local by remember { mutableStateOf(stateText) }
-    LaunchedEffect(stateText) {
-        // withText drops blank-only text, so blank local text legitimately maps to "".
-        if (stateText != local && !(stateText.isEmpty() && local.isBlank())) local = stateText
-    }
+private fun BoundedTextField(fieldKey: String, label: String, initial: String, onChange: (String) -> Unit) {
+    var local by remember(fieldKey) { mutableStateOf(initial) }
     Column {
         OutlinedTextField(
             value = local,
             onValueChange = { v ->
-                if (v.length <= MAX_TEXT) {
-                    local = v
-                    onChange(v)
-                }
+                val capped: String = capText(v, MAX_TEXT)
+                local = capped
+                onChange(capped)
             },
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
+            label = { Text(label) },
+            modifier = Modifier.fillMaxWidth(),
             minLines = 3,
         )
         Text(
@@ -354,13 +358,10 @@ private fun BoundedTextField(description: String, stateText: String, onChange: (
     }
 }
 
+/** Shows exactly the digits the user typed, so an oversize number stays visible for validation to report. */
 @Composable
-private fun CountField(description: String, stateValue: Int?, onChange: (String) -> Unit) {
-    var local by remember { mutableStateOf(stateValue?.toString().orEmpty()) }
-    LaunchedEffect(stateValue) {
-        val localValue: Int? = local.toIntOrNull()
-        if (stateValue != localValue) local = stateValue?.toString().orEmpty()
-    }
+private fun CountField(fieldKey: String, initial: Int?, onChange: (String) -> Unit) {
+    var local by remember(fieldKey) { mutableStateOf(initial?.toString().orEmpty()) }
     OutlinedTextField(
         value = local,
         onValueChange = { v ->
@@ -368,7 +369,8 @@ private fun CountField(description: String, stateValue: Int?, onChange: (String)
             local = digits
             onChange(digits)
         },
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
+        label = { Text("Number") },
+        modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
     )

@@ -28,3 +28,10 @@ fun submittedLine(
     fmt.timeZone = zone
     return "Submitted " + fmt.format(Date(epochSeconds * 1000))
 }
+
+/** Truncates to [max] UTF-16 units without leaving a lone high surrogate at the cut. */
+fun capText(input: String, max: Int = 2000): String {
+    if (input.length <= max) return input
+    val cut: String = input.substring(0, max)
+    return if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut.dropLast(1) else cut
+}
