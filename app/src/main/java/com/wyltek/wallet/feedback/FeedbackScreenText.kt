@@ -1,0 +1,30 @@
+package com.wyltek.wallet.feedback
+
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+private const val SETUP_FIRST: String = "Finish terminal setup first (Settings → Set up terminal)."
+
+/** The one-line reason the Submit button is disabled, or null when it is enabled. */
+fun blockReason(block: SubmitBlock): String? = when (block) {
+    SubmitBlock.NONE -> null
+    SubmitBlock.NO_PROFILE, SubmitBlock.NO_TERMINAL -> SETUP_FIRST
+    SubmitBlock.TERMINAL_NOT_ENROLLED ->
+        "This terminal is not registered for pilot reports. Contact the Blackbox team."
+    SubmitBlock.NOTHING_ANSWERED -> "Answer at least one question."
+}
+
+fun submitLabel(lastSubmittedAt: Long?): String = if (lastSubmittedAt == null) "Submit" else "Submit an update"
+
+/** "Submitted <local date and time>"; [epochSeconds] is the stored submit time. */
+fun submittedLine(
+    epochSeconds: Long,
+    locale: Locale = Locale.getDefault(),
+    zone: TimeZone = TimeZone.getDefault(),
+): String {
+    val fmt: DateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
+    fmt.timeZone = zone
+    return "Submitted " + fmt.format(Date(epochSeconds * 1000))
+}

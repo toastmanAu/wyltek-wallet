@@ -23,6 +23,7 @@ fun SettingsScreen(
     onRpcHealth: () -> Unit = {},
     onAgent: () -> Unit = {},
     onPrepaid: () -> Unit = {},
+    onFeedback: () -> Unit = {},
     viewModel: WalletViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -133,6 +134,15 @@ fun SettingsScreen(
                     title = "Prepaid Cards (DEMO)",
                     subtitle = "NFC cards backed by testnet reserves",
                     onClick = onPrepaid
+                )
+            }
+
+            SettingsSection(title = "Blackbox pilot") {
+                SettingsItem(
+                    icon = Icons.Default.Feedback,
+                    title = "Pilot feedback",
+                    subtitle = "Tell the team how the terminal worked for you",
+                    onClick = onFeedback
                 )
             }
         }

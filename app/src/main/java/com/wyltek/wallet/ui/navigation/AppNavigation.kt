@@ -22,7 +22,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.wyltek.wallet.ui.screens.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.wyltek.wallet.BuildConfig
 import com.wyltek.wallet.data.WalletViewModel
+import com.wyltek.wallet.feedback.FeedbackClient
+import com.wyltek.wallet.feedback.FeedbackStore
+import com.wyltek.wallet.feedback.FeedbackViewModel
+import com.wyltek.wallet.feedback.OkHttpFeedbackTransport
+import com.wyltek.wallet.feedback.SecureKeyValueBlobs
 
 sealed class Screen(val route: String, val label: String) {
     data object Home : Screen("home", "Home")
@@ -47,6 +56,7 @@ sealed class Screen(val route: String, val label: String) {
     data object MnemonicVerify : Screen("mnemonic-verify", "Verify Mnemonic")
     data object Dao : Screen("dao", "DAO")
     data object Agent : Screen("agent", "Agent")
+    data object Feedback : Screen("feedback", "Pilot feedback")
     data object AgentApproval : Screen("agent-approval", "Approvals")
     data object Prepaid : Screen("prepaid", "Prepaid")
     data object PrepaidCard : Screen("prepaid-card/{reserveId}", "Prepaid card") {
@@ -173,8 +183,24 @@ fun AppNavigation(
                     onRpcHealth = { navController.navigate(Screen.RpcHealth.route) },
                     onAgent = { navController.navigate(Screen.Agent.route) },
                     onPrepaid = { navController.navigate(Screen.Prepaid.route) },
+                    onFeedback = { navController.navigate(Screen.Feedback.route) },
                     viewModel = viewModel
                 )
+            }
+            composable(Screen.Feedback.route) {
+                val appContext = LocalContext.current.applicationContext
+                val feedbackViewModel: FeedbackViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer {
+                            FeedbackViewModel(
+                                store = FeedbackStore(SecureKeyValueBlobs(appContext)),
+                                client = FeedbackClient(OkHttpFeedbackTransport()),
+                                appVersion = BuildConfig.VERSION_NAME,
+                            )
+                        }
+                    }
+                )
+                FeedbackScreen(onBack = { navController.popBackStack() }, viewModel = feedbackViewModel)
             }
             composable(Screen.Skins.route) {
                 SkinsScreen(onBack = { navController.popBackStack() }, viewModel = viewModel)
