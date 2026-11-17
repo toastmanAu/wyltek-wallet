@@ -36,8 +36,12 @@ interface AgentDao {
     suspend fun deleteSpend(id: Long)
 
     // ---- token registry ----
+    /** Aborts (throws) when [t]'s tokenId is already registered: Room's default conflict strategy. */
     @Insert
     suspend fun insertToken(t: TokenRegistryEntity)
+
+    @Query("SELECT COUNT(*) FROM token_registry WHERE tokenId=:tokenId")
+    suspend fun tokenIdCount(tokenId: String): Int
 
     @Query("SELECT * FROM token_registry WHERE token=:token LIMIT 1")
     suspend fun tokenByString(token: String): TokenRegistryEntity?

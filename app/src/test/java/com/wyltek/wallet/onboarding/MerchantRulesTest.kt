@@ -12,7 +12,6 @@ import com.wyltek.wallet.core.native.Scope
 import com.wyltek.wallet.core.native.TokenSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,14 +57,18 @@ class MerchantRulesTest {
     @Test fun firstAddressNotSecpIsNotEligible() =
         assertFalse(merchantEligible(account(codeHashes = listOf(otherLock, secp))))
 
+    private val now = 1_795_000_000L
+    /** 100 years of 365 days, computed independently of the production constant. */
+    private val hundredYears = 100L * 365L * 24L * 3600L
+
     @Test fun wizardSpecIsExactlyTheFixedKey() {
-        val spec = wizardTokenSpec("ckb1qshop")
+        val spec = wizardTokenSpec("ckb1qshop", now)
         assertEquals(
             TokenSpec(
                 account = "ckb1qshop",
                 scopes = listOf(Scope.SEND_CKB),
                 caps = listOf(CapInfo(asset = "CKB", cumulative = 0L, windowSeconds = 0L, windowLimit = 0L, autoLimit = 1L)),
-                ttlUnix = null,
+                ttlUnix = now + hundredYears,
                 allowTo = emptyList(),
                 allowIp = emptyList()
             ),
@@ -74,7 +77,7 @@ class MerchantRulesTest {
     }
 
     @Test fun wizardSpecFieldByField() {
-        val spec = wizardTokenSpec("ckb1qshop")
+        val spec = wizardTokenSpec("ckb1qshop", now)
         assertEquals("ckb1qshop", spec.account)
         assertEquals(listOf(Scope.SEND_CKB), spec.scopes)
         assertEquals(1, spec.caps.size)
@@ -85,15 +88,28 @@ class MerchantRulesTest {
         assertEquals(0L, cap.windowLimit)
         // 1 shannon, NOT 0: under policy.rs an auto limit of 0 means every send is automatic.
         assertEquals(1L, cap.autoLimit)
-        assertNull(spec.ttlUnix)
+        assertEquals(now + 3_153_600_000L, spec.ttlUnix)
         assertTrue(spec.allowTo.isEmpty())
         assertTrue(spec.allowIp.isEmpty())
     }
 
     @Test fun wizardSpecIsFreshEachCall() {
         // The binding's data classes are mutable (var); callers must not share one instance.
-        val a = wizardTokenSpec("ckb1qshop")
+        val a = wizardTokenSpec("ckb1qshop", now)
         a.caps[0].autoLimit = 0L
-        assertEquals(1L, wizardTokenSpec("ckb1qshop").caps.single().autoLimit)
+        assertEquals(1L, wizardTokenSpec("ckb1qshop", now).caps.single().autoLimit)
+    }
+
+    @Test fun wizardSpecsMintedAtDifferentTimesDiffer() {
+        // The token id hashes the spec (rust-core token.rs blake_id); the TTL is the only field that varies.
+        val first = wizardTokenSpec("ckb1qshop", now)
+        val second = wizardTokenSpec("ckb1qshop", now + 1)
+        assertTrue(first != second)
+        assertEquals(1L, second.ttlUnix!! - first.ttlUnix!!)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun wizardSpecRefusesANegativeClock() {
+        wizardTokenSpec("ckb1qshop", -1L)
     }
 }

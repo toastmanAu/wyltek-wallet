@@ -13,6 +13,34 @@ data class MintedToken(val token: String, val tokenId: String) {
     override fun toString(): String = "MintedToken(token=<redacted>, tokenId=$tokenId)"
 }
 
+/**
+ * A token with this id is already in the registry. The id is a hash of the token's spec, so this means a key with
+ * exactly the same settings was minted before. The message names the id only, never the token.
+ */
+class DuplicateTokenException(val tokenId: String, cause: Throwable? = null) : IllegalStateException(
+    "A key with exactly these settings is already registered (id ${tokenId.take(8)}). Change a setting, such as the expiry, and mint again.",
+    cause
+)
+
+/**
+ * Records [entity], refusing a tokenId that is already registered with [DuplicateTokenException] rather than the
+ * database's constraint error. An insert that fails for another reason is rethrown unchanged.
+ */
+internal suspend fun registerToken(
+    entity: TokenRegistryEntity,
+    exists: suspend (String) -> Boolean,
+    insert: suspend (TokenRegistryEntity) -> Unit,
+) {
+    if (exists(entity.tokenId)) throw DuplicateTokenException(entity.tokenId)
+    try {
+        insert(entity)
+    } catch (e: Exception) {
+        // Another mint of the same spec may have won the race between the check and the insert.
+        if (exists(entity.tokenId)) throw DuplicateTokenException(entity.tokenId, e)
+        throw e
+    }
+}
+
 /** Mints biscuit tokens via the Rust core and records them in the encrypted registry. */
 class AgentTokenService(
     private val keyStore: AgentKeyStore,
@@ -25,14 +53,16 @@ class AgentTokenService(
         val pub = keyStore.rootPublicHex()
         val token = mintToken(spec, secret)
         val tokenId = tokenIdOf(token, pub)
-        dao.insertToken(
+        registerToken(
             TokenRegistryEntity(
                 tokenId = tokenId,
                 token = token,
                 account = spec.account,
                 revoked = false,
                 createdAt = epochSeconds()
-            )
+            ),
+            exists = { dao.tokenIdCount(it) > 0 },
+            insert = { dao.insertToken(it) },
         )
         return MintedToken(token, tokenId)
     }

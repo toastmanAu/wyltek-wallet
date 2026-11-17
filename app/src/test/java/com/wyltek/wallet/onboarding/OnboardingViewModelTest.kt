@@ -93,11 +93,12 @@ class OnboardingViewModelTest {
     private val ports = FakePorts()
     private val flags = FakeFlags()
     private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", ADDR)
+    private var clockSeconds = 1_795_000_000L
 
     // A sibling scope on the test scheduler: advanceUntilIdle skips backgroundScope work, so it is not used here.
     private fun TestScope.vm(): OnboardingViewModel {
         val d = StandardTestDispatcher(testScheduler)
-        return OnboardingViewModel(store, ports, flags, scope = TestScope(d), io = d)
+        return OnboardingViewModel(store, ports, flags, scope = TestScope(d), io = d, nowUnixSeconds = { clockSeconds })
     }
 
     /** A pre-existing eligible wallet with saved details, driven to the Wi-Fi step from Settings. */
@@ -137,7 +138,7 @@ class OnboardingViewModelTest {
         val v = atWifiWithExistingWallet()
         pair(v)
         assertEquals(WizardStep.PAIR, v.state.value.step)
-        assertEquals(listOf(wizardTokenSpec(ADDR)), ports.minted)
+        assertEquals(listOf(wizardTokenSpec(ADDR, clockSeconds)), ports.minted)
         assertNotNull(v.state.value.qr)
     }
 
@@ -610,6 +611,21 @@ class OnboardingViewModelTest {
         pair(second)
         assertEquals(2, ports.minted.size)
         assertEquals("tid-2", store.pairingTokenId())
+    }
+
+    @Test fun aLaterWizardRunMintsADifferentSpecSoItsTokenIdDiffers() = runTest {
+        // The real token id hashes the spec, so two identical specs collide in the registry (final review item 1).
+        val first = atWifiWithExistingWallet()
+        pair(first)
+        first.finish()
+        clockSeconds += 60
+        val second = vm()
+        second.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        pair(second)
+        assertEquals(2, ports.minted.size)
+        assertEquals(wizardTokenSpec(ADDR, clockSeconds - 60), ports.minted[0])
+        assertEquals(wizardTokenSpec(ADDR, clockSeconds), ports.minted[1])
+        assertTrue(ports.minted[0] != ports.minted[1])
     }
 
     @Test fun mintedTokenToStringIsRedacted() {

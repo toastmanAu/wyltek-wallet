@@ -203,6 +203,8 @@ class OnboardingViewModel(
     scope: CoroutineScope? = null,
     /** Where minting and the encrypted store run, off the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Wall-clock seconds; the pairing key's expiry is taken from it, which makes each run's key id unique. */
+    private val nowUnixSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
 ) : ViewModel() {
     private val runScope: CoroutineScope by lazy { scope ?: viewModelScope }
 
@@ -472,7 +474,7 @@ class OnboardingViewModel(
         val token = minted ?: run {
             // Not cancellable: a Back during the mint must not leave a registered token we no longer hold (M3).
             val m = withContext(NonCancellable + io) {
-                guarded { ports.mint(wizardTokenSpec(address)) }?.also { if (it.tokenId.isNotBlank()) minted = it }
+                guarded { ports.mint(wizardTokenSpec(address, nowUnixSeconds())) }?.also { if (it.tokenId.isNotBlank()) minted = it }
             } ?: return failPair("The terminal's pairing key could not be created. Try again.")
             if (m.tokenId.isBlank()) return failPair("The pairing key came back without an ID, so it cannot be used. Try again.")
             m
