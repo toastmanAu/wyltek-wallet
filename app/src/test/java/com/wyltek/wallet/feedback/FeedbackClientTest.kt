@@ -72,6 +72,12 @@ class FeedbackClientTest {
         assertEquals(SubmitResult.Unauthorized, submit(client(reply(401, """{"error":"unauthorized"}"""))))
     }
 
+    @Test fun status_413_is_too_large_for_submit_and_profile() = runTest {
+        val t = reply(413, "")
+        assertEquals(SubmitResult.TooLarge, submit(client(t)))
+        assertEquals(SubmitResult.TooLarge, client(t).putProfile(token, profile))
+    }
+
     @Test fun status_500_is_unavailable_without_body() = runTest {
         val r = submit(client(reply(500, "SECRET-BODY")))
         assertEquals(SubmitResult.Unavailable("HTTP 500"), r)

@@ -98,6 +98,7 @@ class FeedbackClient(
             200 -> terminalOf(reply.body)?.let { SubmitResult.Stored(it) } ?: SubmitResult.Unavailable("unreadable reply")
             400 -> SubmitResult.Rejected(rejectionDetail(reply.body))
             401 -> SubmitResult.Unauthorized
+            413 -> SubmitResult.TooLarge
             else -> SubmitResult.Unavailable("HTTP ${reply.status}")
         }
     }

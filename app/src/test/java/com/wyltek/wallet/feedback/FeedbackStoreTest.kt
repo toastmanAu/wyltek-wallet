@@ -40,9 +40,14 @@ class FeedbackStoreTest {
     }
 
     @Test fun draft_round_trips() {
-        val d = FeedbackDraft(JsonObject(mapOf("role" to JsonPrimitive("Owner"))), "sub-1")
+        val d = FeedbackDraft(JsonObject(mapOf("role" to JsonPrimitive("Owner"))), "sub-1", "abc123")
         store.saveDraft(d)
         assertEquals(d, store.draft())
+    }
+
+    @Test fun draft_from_before_the_hash_field_still_loads() {
+        blobs.map["feedback.draft"] = """{"answers":{"role":"Owner"},"pendingSubmissionId":"sub-1"}"""
+        assertEquals(FeedbackDraft(JsonObject(mapOf("role" to JsonPrimitive("Owner"))), "sub-1", null), store.draft())
     }
 
     @Test fun absent_draft_is_empty() {

@@ -1,6 +1,8 @@
 package com.wyltek.wallet.feedback
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -14,6 +16,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.MessageDigest
 
 private class VmBlobs : KeyValueBlobs {
     val map: MutableMap<String, String> = mutableMapOf()
@@ -48,10 +51,11 @@ class FeedbackViewModelTest {
     private var clock = 1_790_000_000L
     private var ids = 0
 
-    private fun TestScope.vm(): FeedbackViewModel = FeedbackViewModel(
-        store, FeedbackClient(transport), "1.0", now = { clock }, newId = { "id-${++ids}" },
-        scope = TestScope(StandardTestDispatcher(testScheduler)),
-    )
+    private fun sha(s: String): String =
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    private fun TestScope.vm(scope: CoroutineScope = TestScope(StandardTestDispatcher(testScheduler))): FeedbackViewModel =
+        FeedbackViewModel(store, FeedbackClient(transport), "1.0", now = { clock }, newId = { "id-${++ids}" }, scope = scope)
 
     private fun ready() {
         store.saveProfile(profile)
@@ -257,7 +261,7 @@ class FeedbackViewModelTest {
         answer(v, "Manager")
         v.submit(); advanceUntilIdle()
         assertEquals(1, transport.puts.size)
-        assertEquals(profileHash(profile), store.profileSyncedHash())
+        assertEquals(sha("tok" + "\u0000" + """{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr0"}"""), store.profileSyncedHash())
     }
 
     @Test fun failed_profile_put_does_not_block_and_is_retried() = runTest {
@@ -283,8 +287,133 @@ class FeedbackViewModelTest {
         assertNull(v.state.value.message)
     }
 
-    @Test fun profile_hash_is_stable_lowercase_hex() {
-        assertTrue(Regex("^[0-9a-f]{64}$").matches(profileHash(profile)))
-        assertNotEquals(profileHash(profile), profileHash(profile.copy(location = "Mombasa")))
+    // A
+    @Test fun profile_put_again_when_terminal_token_changes() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        v.submit(); advanceUntilIdle()
+        store.saveLink(TerminalLink("Counter", "tok-2", "1.0"))
+        v.refresh()
+        answer(v, "Manager")
+        v.submit(); advanceUntilIdle()
+        assertEquals(2, transport.puts.size)
+    }
+
+    // B
+    @Test fun repaired_link_keeps_state_terminal_of_the_stored_link() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.gate = CompletableDeferred()
+        v.submit(); advanceUntilIdle()
+        store.saveLink(TerminalLink("Counter 2", "other-tok", "1.0", "t_other"))
+        transport.gate!!.complete(Unit); advanceUntilIdle()
+        assertEquals("t_other", v.state.value.terminalId)
+        assertEquals("t_other", store.link()!!.terminalId)
+    }
+
+    // C
+    @Test fun retry_after_an_edit_sends_a_new_id() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { HttpReply(503, "") }
+        v.submit(); advanceUntilIdle()
+        answer(v, "Manager")
+        v.submit(); advanceUntilIdle()
+        assertNotEquals(transport.postField(0, "submission_id"), transport.postField(1, "submission_id"))
+    }
+
+    @Test fun retry_without_edit_sends_same_id() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { HttpReply(503, "") }
+        v.submit(); advanceUntilIdle()
+        v.submit(); advanceUntilIdle()
+        assertEquals(transport.postField(0, "submission_id"), transport.postField(1, "submission_id"))
+    }
+
+    @Test fun draft_from_old_code_without_hash_gets_a_new_id() = runTest {
+        ready()
+        store.saveDraft(FeedbackDraft(kotlinx.serialization.json.buildJsonObject {
+            put("role", kotlinx.serialization.json.JsonPrimitive("Owner"))
+        }, "old-id", null))
+        val v = vm()
+        v.submit(); advanceUntilIdle()
+        assertNotEquals("old-id", transport.postField(0, "submission_id"))
+    }
+
+    // D1
+    @Test fun new_view_model_reuses_stored_pending_id_when_unchanged() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { HttpReply(503, "") }
+        v.submit(); advanceUntilIdle()
+        val v2 = vm()
+        v2.submit(); advanceUntilIdle()
+        assertEquals(2, transport.posts.size)
+        assertEquals(transport.postField(0, "submission_id"), transport.postField(1, "submission_id"))
+    }
+
+    // D2
+    @Test fun edit_keeps_pending_id_and_hash_in_the_draft() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { HttpReply(503, "") }
+        v.submit(); advanceUntilIdle()
+        val before = store.draft()
+        answer(v, "Manager")
+        val after = store.draft()
+        assertEquals("id-1", after.pendingSubmissionId)
+        assertEquals(before.pendingAnswersHash, after.pendingAnswersHash)
+        assertTrue(after.pendingAnswersHash != null)
+    }
+
+    // D3
+    @Test fun submitting_resets_after_a_non_io_exception() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { throw IllegalStateException("boom") }
+        v.submit(); advanceUntilIdle()
+        assertEquals(false, v.state.value.submitting)
+        assertTrue(v.state.value.message != null)
+    }
+
+    @Test fun submitting_resets_when_scope_is_cancelled_mid_request() = runTest {
+        ready()
+        val s = TestScope(StandardTestDispatcher(testScheduler))
+        val v = vm(s)
+        answer(v)
+        transport.gate = CompletableDeferred()
+        v.submit(); advanceUntilIdle()
+        assertTrue(v.state.value.submitting)
+        s.cancel(); advanceUntilIdle()
+        assertEquals(false, v.state.value.submitting)
+    }
+
+    // D4
+    @Test fun oversized_answers_show_too_large_and_send_no_submission() = runTest {
+        ready()
+        val v = vm()
+        val schema = FeedbackSchemas.kenyaPilotV1()
+        val big = "\u00e9".repeat(2000)
+        v.edit { start ->
+            schema.questions.fold(start) { acc, q ->
+                var a = acc
+                if (q.type == QType.TEXT) a = a.withText(q.id, big)
+                if (q.comment) a = a.withText(q.id + "_comment", big)
+                a
+            }
+        }
+        assertEquals(null, validateAnswers(schema, v.state.value.answers))
+        v.submit(); advanceUntilIdle()
+        assertEquals("Your answers are too long to send. Shorten the longest ones.", v.state.value.message)
+        assertTrue(transport.posts.isEmpty())
+        assertEquals(false, v.state.value.submitting)
     }
 }

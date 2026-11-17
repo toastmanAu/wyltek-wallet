@@ -29,17 +29,24 @@ data class FeedbackUiState(
 
 private const val COMMENT_SUFFIX: String = "_comment"
 
-/** Lowercase hex SHA-256 of the profile's canonical JSON (keys in wire order). Never logged. */
-internal fun profileHash(p: MerchantProfile): String {
+private fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+/**
+ * Marker of "this profile was accepted for this terminal": SHA-256 over token, 0x00, canonical profile JSON
+ * (keys in wire order), so re-enrolling a terminal re-sends the profile. Never logged.
+ */
+internal fun profileMarker(token: String, p: MerchantProfile): String {
     val json: String = buildJsonObject {
         put("name", p.name)
         put("business_name", p.business_name)
         put("location", p.location)
         put("ckb_address", p.ckb_address)
     }.toString()
-    return MessageDigest.getInstance("SHA-256").digest(json.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    return sha256Hex(token.toByteArray(Charsets.UTF_8) + byteArrayOf(0) + json.toByteArray(Charsets.UTF_8))
 }
+
+private fun answersHash(a: FeedbackAnswers): String = sha256Hex(a.toJson().toString().toByteArray(Charsets.UTF_8))
 
 class FeedbackViewModel(
     private val store: FeedbackStore,
@@ -55,6 +62,7 @@ class FeedbackViewModel(
 
     private var link: TerminalLink? = store.link()
     private var pendingId: String? = store.draft().pendingSubmissionId
+    private var pendingHash: String? = store.draft().pendingAnswersHash
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<FeedbackUiState> = _state.asStateFlow()
@@ -86,7 +94,7 @@ class FeedbackViewModel(
     fun edit(change: (FeedbackAnswers) -> FeedbackAnswers) = synchronized(lock) {
         val next: FeedbackAnswers = change(_state.value.answers)
         if (next == _state.value.answers) return@synchronized
-        store.saveDraft(FeedbackDraft(next.toJson(), pendingId))
+        store.saveDraft(FeedbackDraft(next.toJson(), pendingId, pendingHash))
         reduce { it.copy(answers = next, badKey = null) }
     }
 
@@ -131,14 +139,17 @@ class FeedbackViewModel(
     }
 
     private suspend fun send(token: String, profile: MerchantProfile, answers: FeedbackAnswers) {
-        val hash: String = profileHash(profile)
+        val hash: String = profileMarker(token, profile)
         if (store.profileSyncedHash() != hash && client.putProfile(token, profile) is SubmitResult.Stored) {
             store.saveProfileSyncedHash(hash)
         }
         val id: String = synchronized(lock) {
-            val existing: String = pendingId ?: newId()
+            // The server keeps the first body per id, so an id is reused only for byte-identical answers.
+            val hashNow: String = answersHash(answers)
+            val existing: String = pendingId?.takeIf { pendingHash == hashNow } ?: newId()
             pendingId = existing
-            store.saveDraft(FeedbackDraft(_state.value.answers.toJson(), existing))
+            pendingHash = hashNow
+            store.saveDraft(FeedbackDraft(_state.value.answers.toJson(), existing, hashNow))
             existing
         }
         val submittedAt: Long = now()
@@ -155,11 +166,14 @@ class FeedbackViewModel(
                     val updated = current.copy(terminalId = result.terminalId)
                     store.saveLink(updated)
                     link = updated
+                } else {
+                    link = current // re-paired meanwhile: show that terminal, not the old token's
                 }
                 pendingId = null
+                pendingHash = null
                 // Keep the CURRENT answers (an edit may have landed while the request was in flight).
-                store.saveDraft(FeedbackDraft(_state.value.answers.toJson(), null))
-                reduce { it.copy(submitting = false, lastSubmittedAt = submittedAt, terminalId = result.terminalId) }
+                store.saveDraft(FeedbackDraft(_state.value.answers.toJson(), null, null))
+                reduce { it.copy(submitting = false, lastSubmittedAt = submittedAt, terminalId = link?.terminalId) }
             }
             is SubmitResult.Rejected -> {
                 val key: String? = result.detail.takeIf { it.startsWith("bad:") }?.substringAfter(':')?.removeSuffix(COMMENT_SUFFIX)

@@ -20,7 +20,7 @@ data class TerminalLink(val label: String, val feedbackToken: String, val fw: St
 data class SubmissionRecord(val submissionId: String, val submittedAt: Long, val terminalId: String)
 
 @Serializable
-data class FeedbackDraft(val answers: JsonObject = JsonObject(emptyMap()), val pendingSubmissionId: String? = null)
+data class FeedbackDraft(val answers: JsonObject = JsonObject(emptyMap()), val pendingSubmissionId: String? = null, val pendingAnswersHash: String? = null)
 
 interface KeyValueBlobs {
     fun load(key: String): String?
