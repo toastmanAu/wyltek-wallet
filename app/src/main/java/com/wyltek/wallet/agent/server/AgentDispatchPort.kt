@@ -37,4 +37,10 @@ interface AgentDispatchPort {
 
     /** Vouchers spec §5.2: active staff keys for terminals. Token in `x-device-token`, scope `prepaid_settle`. */
     suspend fun prepaidStaff(token: String, sourceIp: String, nowUnix: Long): PrepaidStaffResult = PrepaidStaffResult.BadToken
+
+    /** Merchant onboarding: the profile a paired terminal fetches. Any known unrevoked token, no scope. */
+    suspend fun merchantProfile(token: String, sourceIp: String, nowUnix: Long): MerchantProfileResult = MerchantProfileResult.BadToken
+
+    /** Merchant onboarding: a paired terminal announces itself. Any known unrevoked token, no scope. */
+    suspend fun terminalHello(token: String, hello: TerminalHello, sourceIp: String, nowUnix: Long): TerminalHelloResult = TerminalHelloResult.BadToken
 }

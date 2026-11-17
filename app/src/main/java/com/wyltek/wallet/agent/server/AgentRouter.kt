@@ -31,6 +31,8 @@ private val json = Json { ignoreUnknownKeys = true }
  *   POST /relay/ckb                — token-gated, method-whitelisted CKB read-RPC proxy
  *   POST /v1/prepaid/journal       — verify + settle a prepaid terminal journal batch (x-device-token)
  *   GET  /v1/prepaid/cards         — active prepaid card set for terminals (x-device-token)
+ *   GET  /v1/merchant/profile      — the stored merchant profile for a paired terminal (x-device-token, no scope)
+ *   POST /v1/terminal/hello        — a paired terminal announces itself (x-device-token, no scope)
  *   GET  /v1/prepaid/staff         — active staff keys that have a PIN (key_id, pin_ver, pin_check; max 16) for terminals (x-device-token)
  *
  * [port] is an [AgentDispatchPort] — on device it is an adapter over AgentGateway;
@@ -147,6 +149,34 @@ suspend fun routeAgentRequest(
             when (val r = port.prepaidStaff(token, sourceIp, System.currentTimeMillis() / 1000)) {
                 PrepaidStaffResult.BadToken -> RouteResult(401)
                 is PrepaidStaffResult.Ok -> RouteResult(200, "application/json", json.encodeToString(StaffKeysResponse.serializer(), StaffKeysResponse(r.staff)))
+            }
+        }
+
+        method == "GET" && path == "/v1/merchant/profile" -> {
+            val token = header("x-device-token") ?: return RouteResult(401)
+            when (val r = port.merchantProfile(token, sourceIp, System.currentTimeMillis() / 1000)) {
+                MerchantProfileResult.BadToken -> RouteResult(401)
+                MerchantProfileResult.NotSet -> RouteResult(404)
+                is MerchantProfileResult.Ok ->
+                    // The terminal's parser is substring-based and cannot unescape: only emit a profile that
+                    // passes the shared validator (printable ASCII, no quote/backslash), built by hand.
+                    if (merchantProfileReply(r.profile) !is MerchantProfileResult.Ok) RouteResult(404)
+                    else RouteResult(
+                        200, "application/json",
+                        "{\"name\":\"${r.profile.name}\",\"business_name\":\"${r.profile.business_name}\"," +
+                            "\"location\":\"${r.profile.location}\",\"ckb_address\":\"${r.profile.ckb_address}\"}"
+                    )
+            }
+        }
+        method == "POST" && path == "/v1/terminal/hello" -> {
+            val token = header("x-device-token") ?: return RouteResult(401)
+            if (body.toByteArray(Charsets.UTF_8).size > MAX_HELLO_BODY_BYTES) return RouteResult(400)
+            val hello = try { json.decodeFromString(TerminalHello.serializer(), body) } catch (e: Exception) { return RouteResult(400) }
+            if (!helloValid(hello)) return RouteResult(400)
+            when (port.terminalHello(token, hello, sourceIp, System.currentTimeMillis() / 1000)) {
+                TerminalHelloResult.BadToken -> RouteResult(401)
+                TerminalHelloResult.BadRequest -> RouteResult(400)
+                TerminalHelloResult.Ok -> RouteResult(200, "application/json", """{"ok":true}""")
             }
         }
 

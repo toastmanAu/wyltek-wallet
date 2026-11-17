@@ -30,6 +30,12 @@ import com.wyltek.wallet.agent.server.JournalVerdictDto
 import com.wyltek.wallet.agent.server.PrepaidCardsResult
 import com.wyltek.wallet.agent.server.PrepaidJournalResult
 import com.wyltek.wallet.agent.server.PrepaidStaffResult
+import com.wyltek.wallet.agent.server.MerchantProfileResult
+import com.wyltek.wallet.agent.server.TerminalHello
+import com.wyltek.wallet.agent.server.TerminalHelloResult
+import com.wyltek.wallet.agent.server.helloValid
+import com.wyltek.wallet.agent.server.merchantProfileReply
+import com.wyltek.wallet.agent.server.terminalIdToKeep
 import com.wyltek.wallet.prepaid.RoomVoucherStore
 import com.wyltek.wallet.prepaid.StaffKeyService
 import com.wyltek.wallet.prepaid.VoucherService
@@ -370,6 +376,44 @@ class AgentGateway(context: Context) : AgentDispatchPort {
     override suspend fun prepaidStaff(token: String, sourceIp: String, nowUnix: Long): PrepaidStaffResult {
         if (!prepaidAuth(token, sourceIp, nowUnix)) return PrepaidStaffResult.BadToken
         return PrepaidStaffResult.Ok(PrepaidGatewayMapping.staffDtosOf(voucherStore().activeStaffKeys()))
+    }
+
+    // ── Merchant onboarding (terminal-facing) ───────────────────────────────────
+
+    private val feedbackStore by lazy { com.wyltek.wallet.feedback.FeedbackStore(com.wyltek.wallet.feedback.SecureKeyValueBlobs(app)) }
+    private val feedbackClient by lazy { com.wyltek.wallet.feedback.FeedbackClient(com.wyltek.wallet.feedback.OkHttpFeedbackTransport()) }
+
+    private val _terminalHellos = kotlinx.coroutines.flow.MutableSharedFlow<com.wyltek.wallet.feedback.TerminalLink>(replay = 1)
+    /** Every accepted terminal hello; replay = 1 so a wizard subscribing just after the hello still sees it. */
+    val terminalHellos: kotlinx.coroutines.flow.SharedFlow<com.wyltek.wallet.feedback.TerminalLink> = _terminalHellos
+
+    /** Any known, unrevoked token; deliberately no scope check (the terminal's pairing key may be SEND_CKB only). */
+    private suspend fun terminalAuth(token: String): Boolean {
+        val reg = db.agentDao().tokenByString(token) ?: return false
+        return !reg.revoked
+    }
+
+    override suspend fun merchantProfile(token: String, sourceIp: String, nowUnix: Long): MerchantProfileResult {
+        if (!terminalAuth(token)) return MerchantProfileResult.BadToken
+        return merchantProfileReply(feedbackStore.profile())
+    }
+
+    override suspend fun terminalHello(token: String, hello: TerminalHello, sourceIp: String, nowUnix: Long): TerminalHelloResult {
+        if (!terminalAuth(token)) return TerminalHelloResult.BadToken
+        if (!helloValid(hello)) return TerminalHelloResult.BadRequest
+        val link = com.wyltek.wallet.feedback.TerminalLink(
+            hello.label, hello.feedback_token, hello.fw, terminalIdToKeep(feedbackStore.link(), hello.feedback_token)
+        )
+        feedbackStore.saveLink(link)
+        _terminalHellos.tryEmit(link)
+        val profile = feedbackStore.profile()
+        if (link.feedbackToken.isNotEmpty() && profile != null && com.wyltek.wallet.feedback.profileValid(profile)) {
+            gatewayScope.launch {
+                // Best effort: stage 2's view model retries. Never log the token or the exception text.
+                try { feedbackClient.putProfile(link.feedbackToken, profile) } catch (_: Exception) { }
+            }
+        }
+        return TerminalHelloResult.Ok
     }
 
     // ── Private helpers ────────────────────────────────────────────────────────

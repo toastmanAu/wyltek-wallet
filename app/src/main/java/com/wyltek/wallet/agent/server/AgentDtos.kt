@@ -74,3 +74,42 @@ sealed class PrepaidCardsResult {
     data object BadToken : PrepaidCardsResult()
     data class Ok(val cards: List<PrepaidCardDto>) : PrepaidCardsResult()
 }
+
+// ── Merchant onboarding: terminal-facing routes ──────────────────────────────
+
+/** Body of POST /v1/terminal/hello. [feedback_token] is a credential: never in toString. */
+@Serializable
+data class TerminalHello(val label: String, val feedback_token: String, val fw: String) {
+    override fun toString(): String = "TerminalHello(label=$label, feedback_token=<redacted>, fw=$fw)"
+}
+
+sealed class MerchantProfileResult {
+    data object BadToken : MerchantProfileResult()
+    data object NotSet : MerchantProfileResult()
+    data class Ok(val profile: com.wyltek.wallet.feedback.MerchantProfile) : MerchantProfileResult()
+}
+
+sealed class TerminalHelloResult {
+    data object BadToken : TerminalHelloResult()
+    data object BadRequest : TerminalHelloResult()
+    data object Ok : TerminalHelloResult()
+}
+
+/** Largest hello body the router will parse. */
+const val MAX_HELLO_BODY_BYTES: Int = 512
+
+private val HELLO_LABEL = Regex("^[\\x20-\\x7E&&[^\"\\\\]]{0,31}$")
+private val HELLO_TOKEN = Regex("^([0-9a-f]{64})?$")
+private val HELLO_FW = Regex("^[0-9A-Za-z._-]{1,12}$")
+
+/** label 0..31 printable ASCII without `"` and `\`; token empty or 64 lowercase hex; fw 1..12 of [0-9A-Za-z._-]. */
+fun helloValid(h: TerminalHello): Boolean =
+    HELLO_LABEL.matches(h.label) && HELLO_TOKEN.matches(h.feedback_token) && HELLO_FW.matches(h.fw)
+
+/** A stored profile is only handed to a terminal when it passes the shared validator. */
+fun merchantProfileReply(stored: com.wyltek.wallet.feedback.MerchantProfile?): MerchantProfileResult =
+    if (stored != null && com.wyltek.wallet.feedback.profileValid(stored)) MerchantProfileResult.Ok(stored) else MerchantProfileResult.NotSet
+
+/** Keep the previous terminal id only when the terminal presents the same feedback token as before. */
+fun terminalIdToKeep(previous: com.wyltek.wallet.feedback.TerminalLink?, newToken: String): String? =
+    if (previous != null && previous.feedbackToken == newToken) previous.terminalId else null
