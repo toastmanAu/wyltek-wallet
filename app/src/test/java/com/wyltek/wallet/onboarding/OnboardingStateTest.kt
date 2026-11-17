@@ -38,8 +38,42 @@ class OnboardingStateTest {
     @Test fun pendingBeatsEligibleAccountAndProfile() =
         assertEquals(WizardStep.VERIFY_PHRASE, resumeStep(inputs(pending = true)))
 
-    @Test fun noEligibleBeatsValidProfile() =
-        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false, profile = valid, paired = true)))
+    @Test fun noEligibleBeatsNullProfileAndUnpaired() =
+        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false, profile = null, paired = false)))
+
+    @Test fun noEligibleBeatsInvalidProfile() =
+        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false, profile = invalid, paired = true)))
+
+    @Test fun noEligibleBeatsNotPaired() =
+        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false, profile = valid, paired = false)))
+
+    @Test fun pendingBeatsNullProfile() =
+        assertEquals(WizardStep.VERIFY_PHRASE, resumeStep(inputs(pending = true, profile = null, paired = true)))
+
+    @Test fun pendingBeatsNotPaired() =
+        assertEquals(WizardStep.VERIFY_PHRASE, resumeStep(inputs(pending = true, profile = valid, paired = false)))
+
+    @Test fun pendingBeatsNoEligibleNoProfileUnpaired() =
+        assertEquals(WizardStep.VERIFY_PHRASE, resumeStep(inputs(pending = true, eligible = false, profile = null, paired = false)))
+
+    @Test fun exhaustiveTableMatchesRule() {
+        for (pending in listOf(true, false)) for (eligible in listOf(true, false))
+            for (profile in listOf(null, invalid, valid)) for (paired in listOf(true, false)) for (other in listOf(true, false)) {
+                val profileOk = profile == valid
+                val expected = when {
+                    pending -> WizardStep.VERIFY_PHRASE
+                    !eligible -> WizardStep.CREATE_WALLET
+                    !profileOk -> WizardStep.DETAILS
+                    !paired -> WizardStep.WIFI
+                    else -> WizardStep.DONE
+                }
+                assertEquals(
+                    "pending=$pending eligible=$eligible profile=${profile?.name} paired=$paired other=$other",
+                    expected,
+                    resumeStep(WizardInputs(eligible, other, pending, profile, paired)),
+                )
+            }
+    }
 
     @Test fun noProfileBeatsNotPaired() =
         assertEquals(WizardStep.DETAILS, resumeStep(inputs(profile = null, paired = false)))
