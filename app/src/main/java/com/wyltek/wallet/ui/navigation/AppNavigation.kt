@@ -95,7 +95,11 @@ fun AppNavigation(
     // Accounts load synchronously in WalletViewModel's init, so this is decided before Home is ever shown.
     // Saveable (a plain Boolean) so a recreated activity keeps the same graph start.
     val autoStartWizard = rememberSaveable {
-        shouldAutoStart(viewModel.uiState.value.accounts.size, SharedPrefsWizardFlags(context).dismissed())
+        val flags = SharedPrefsWizardFlags(context)
+        val inProgress = flags.setupInProgress()
+        // The encrypted store is opened only when a setup is in progress; if it cannot be read, offering the wizard is harmless.
+        val linked = inProgress && try { FeedbackStore(SecureKeyValueBlobs(context)).link() != null } catch (e: Exception) { false }
+        shouldAutoStart(viewModel.uiState.value.accounts.size, flags.dismissed(), inProgress, hasTerminalLink = linked)
     }
 
     // Navigate to the approval screen when a notification deep-link fires.

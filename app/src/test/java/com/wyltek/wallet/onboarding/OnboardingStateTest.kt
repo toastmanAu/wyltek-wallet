@@ -89,8 +89,19 @@ class OnboardingStateTest {
     }
 
     @Test fun autoStartOnlyForZeroAccountsNotDismissed() {
-        assertEquals(true, shouldAutoStart(0, false))
-        assertEquals(false, shouldAutoStart(0, true))
-        assertEquals(false, shouldAutoStart(1, false))
+        assertEquals(true, shouldAutoStart(0, false, setupInProgress = false, hasTerminalLink = false))
+        assertEquals(false, shouldAutoStart(0, true, setupInProgress = false, hasTerminalLink = false))
+        assertEquals(false, shouldAutoStart(1, false, setupInProgress = false, hasTerminalLink = false))
+    }
+
+    @Test fun autoStartResumesASetupLeftUnfinished() {
+        // The wizard created the shop wallet, then the app was closed before a terminal said hello.
+        assertEquals(true, shouldAutoStart(1, false, setupInProgress = true, hasTerminalLink = false))
+        assertEquals(true, shouldAutoStart(3, false, setupInProgress = true, hasTerminalLink = false))
+        // A terminal is linked: nothing to finish.
+        assertEquals(false, shouldAutoStart(1, false, setupInProgress = true, hasTerminalLink = true))
+        // An earlier "Just the wallet" does not hide a setup the merchant started again later.
+        assertEquals(true, shouldAutoStart(1, true, setupInProgress = true, hasTerminalLink = false))
+        assertEquals(false, shouldAutoStart(1, false, setupInProgress = false, hasTerminalLink = false))
     }
 }

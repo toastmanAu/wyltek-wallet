@@ -54,10 +54,13 @@ interface OnboardingPorts {
     val hellos: SharedFlow<TerminalLink>
 }
 
-/** The persisted "Just the wallet" choice. */
+/** The persisted "Just the wallet" choice and the "setup in progress" mark. Neither is a secret. */
 interface WizardFlags {
     fun dismissed(): Boolean
     fun setDismissed()
+    /** True from the wizard creating the shop wallet until a terminal says hello or "Just the wallet" is chosen. */
+    fun setupInProgress(): Boolean
+    fun setSetupInProgress(on: Boolean)
 }
 
 enum class WizardEntry { AUTO, SETTINGS }
@@ -280,6 +283,7 @@ class OnboardingViewModel(
     /** "Just the wallet": remember the choice so the wizard never starts on its own again. */
     fun justTheWallet() {
         flags.setDismissed()
+        flags.setSetupInProgress(false)
         clearSecrets()
     }
 
@@ -330,6 +334,8 @@ class OnboardingViewModel(
             }
             eligible = fresh
             createdInRun = true
+            // A shop wallet now exists: if the app closes before a terminal pairs, the next launch offers to finish.
+            flags.setSetupInProgress(true)
             // Read the height now, not at Pair: a payment made in between must still be scanned (I2).
             creationStartBlock = runScope.async { startBlockFromTip(guarded { ports.mainnetTip() }) }
             val address = fresh.addresses.first().bech32m
@@ -535,6 +541,7 @@ class OnboardingViewModel(
     private fun onHello(link: TerminalLink) {
         if (_state.value.step != WizardStep.PAIR) return
         helloJob = null
+        flags.setSetupInProgress(false)
         clearSecrets()
         _state.update { it.copy(step = WizardStep.DONE, terminalLabel = link.label, terminalFw = link.fw, error = null) }
     }
@@ -549,13 +556,18 @@ class OnboardingViewModel(
     }
 }
 
-/** Plain SharedPreferences: the dismissed flag is not a secret. */
+/** Plain SharedPreferences: neither flag is a secret. */
 class SharedPrefsWizardFlags(context: Context) : WizardFlags {
     private val prefs = context.applicationContext.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
     override fun dismissed(): Boolean = prefs.getBoolean(KEY_DISMISSED, false)
     override fun setDismissed() { prefs.edit().putBoolean(KEY_DISMISSED, true).apply() }
+    override fun setupInProgress(): Boolean = prefs.getBoolean(KEY_IN_PROGRESS, false)
+    override fun setSetupInProgress(on: Boolean) { prefs.edit().putBoolean(KEY_IN_PROGRESS, on).apply() }
 
-    private companion object { const val KEY_DISMISSED = "wizard_dismissed" }
+    private companion object {
+        const val KEY_DISMISSED = "wizard_dismissed"
+        const val KEY_IN_PROGRESS = "wizard_setup_in_progress"
+    }
 }
 
 /** Production ports: the same gateway, service start, device id and TLS pin the Agent screen uses. */

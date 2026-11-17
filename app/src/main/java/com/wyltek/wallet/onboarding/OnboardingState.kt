@@ -23,4 +23,10 @@ fun resumeStep(i: WizardInputs): WizardStep = when {
     else -> WizardStep.DONE
 }
 
-fun shouldAutoStart(accountCount: Int, wizardDismissed: Boolean): Boolean = accountCount == 0 && !wizardDismissed
+/**
+ * Whether the wizard opens on its own at launch: on a phone with no wallet unless "Just the wallet" was chosen, and
+ * also when the wizard created a shop wallet whose setup was never finished ([setupInProgress]) and no terminal is
+ * linked yet. A setup in progress was started after any earlier "Just the wallet", which clears the flag.
+ */
+fun shouldAutoStart(accountCount: Int, wizardDismissed: Boolean, setupInProgress: Boolean, hasTerminalLink: Boolean): Boolean =
+    (accountCount == 0 && !wizardDismissed) || (setupInProgress && !hasTerminalLink)

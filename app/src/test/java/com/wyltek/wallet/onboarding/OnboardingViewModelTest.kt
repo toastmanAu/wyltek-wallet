@@ -72,8 +72,11 @@ private class FakePorts : OnboardingPorts {
 
 private class FakeFlags : WizardFlags {
     var dismissedFlag = false
+    var inProgressFlag = false
     override fun dismissed(): Boolean = dismissedFlag
     override fun setDismissed() { dismissedFlag = true }
+    override fun setupInProgress(): Boolean = inProgressFlag
+    override fun setSetupInProgress(on: Boolean) { inProgressFlag = on }
 }
 
 private fun merchantAccount(id: String = "acct-m", address: String = ADDR) = WalletAccount(
@@ -664,6 +667,45 @@ class OnboardingViewModelTest {
         assertTrue(v.state.value.splitQr)
         assertFalse(v.state.value.combinedOffered)
         assertEquals(0, v.state.value.splitPage)
+    }
+
+    // ── Final fix wave: setup in progress ────────────────────────────────────
+
+    @Test fun creatingTheShopWalletMarksSetupInProgressUntilDone() = runTest {
+        val v = atWifiWithNewWallet()
+        assertTrue(flags.inProgressFlag)
+        pair(v)
+        assertTrue(flags.inProgressFlag)
+        ports.flow.emit(TerminalLink("Counter 1", "fb", "1.0"))
+        advanceUntilIdle()
+        assertEquals(WizardStep.DONE, v.state.value.step)
+        assertFalse(flags.inProgressFlag)
+    }
+
+    @Test fun justTheWalletClearsSetupInProgress() = runTest {
+        flags.inProgressFlag = true
+        val v = vm()
+        v.start(WizardEntry.AUTO, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        v.justTheWallet()
+        assertFalse(flags.inProgressFlag)
+        assertTrue(flags.dismissedFlag)
+    }
+
+    @Test fun anExistingWalletDoesNotMarkSetupInProgress() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertFalse(flags.inProgressFlag)
+    }
+
+    @Test fun anIneligibleNewWalletDoesNotMarkSetupInProgress() = runTest {
+        val v = vm()
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
+        v.beginSetup()
+        v.showVerify()
+        v.phraseVerified(emptySet())
+        v.onWalletState(listOf(testnetAccount()), creating = false, error = null)
+        assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
+        assertFalse(flags.inProgressFlag)
     }
 
     @Test fun mintedTokenToStringIsRedacted() {
