@@ -159,8 +159,9 @@ suspend fun routeAgentRequest(
                 MerchantProfileResult.NotSet -> RouteResult(404)
                 is MerchantProfileResult.Ok ->
                     // The terminal's parser is substring-based and cannot unescape: only emit a profile that
-                    // passes the shared validator (printable ASCII, no quote/backslash), built by hand.
-                    when (val v = merchantProfileReply(r.profile)) {
+                    // passes the shared validator (printable ASCII, no quote/backslash), built by hand. The port has
+                    // already matched the address to the token's account; this re-checks only the content.
+                    when (val v = merchantProfileReply(r.profile, boundFirstAddress = r.profile.ckb_address)) {
                         is MerchantProfileResult.Ok -> RouteResult(
                             200, "application/json",
                             "{\"name\":\"${v.profile.name}\",\"business_name\":\"${v.profile.business_name}\"," +

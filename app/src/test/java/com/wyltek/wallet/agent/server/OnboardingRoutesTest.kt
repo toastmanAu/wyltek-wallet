@@ -15,6 +15,20 @@ class OnboardingRoutesTest {
     private val addr = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4"
     private val sample = MerchantProfile("Jane Doe", "Jane's Kiosk", "Nairobi, Kenya", addr)
     private val tok64 = "a".repeat(64)
+    private val otherAddr = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfzyg3zyg3zyg3zyg3zyg3zyg3zyg3zygssd2hqn"
+    private val thirdAddr = "ckb1qyq9qjett7ngswt065q5t5ypk0p6c9sgqdlq8gfx5c"
+
+    private fun account(id: String, vararg addresses: String) = com.wyltek.wallet.core.model.WalletAccount(
+        id = id, name = id, type = com.wyltek.wallet.core.model.AccountType.CLASSIC,
+        network = com.wyltek.wallet.core.model.NetworkType.MAINNET,
+        addresses = addresses.map {
+            com.wyltek.wallet.core.model.CkbAddress(
+                it, com.wyltek.wallet.core.model.LockScript("0x" + "00".repeat(32), "type", "0x"),
+                com.wyltek.wallet.core.model.NetworkType.MAINNET, com.wyltek.wallet.core.model.AddressFormatVersion.CKB2021
+            )
+        },
+        createdAt = 0L
+    )
 
     private class Fake(
         val profile: MerchantProfileResult = MerchantProfileResult.BadToken,
@@ -114,10 +128,28 @@ class OnboardingRoutesTest {
         assertFalse(helloValid(TerminalHello("", "a".repeat(65), "1")))
     }
     @Test fun merchantProfileReply_invalid_or_missing_is_notset() {
-        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(null))
-        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample.copy(name = "")))
-        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample.copy(ckb_address = "ckt1bad")))
-        assertEquals(MerchantProfileResult.Ok(sample), merchantProfileReply(sample))
+        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(null, addr))
+        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample.copy(name = ""), addr))
+        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample.copy(ckb_address = "ckt1bad"), "ckt1bad"))
+        assertEquals(MerchantProfileResult.Ok(sample), merchantProfileReply(sample, addr))
+    }
+    @Test fun merchantProfileReply_only_for_the_tokens_own_account() {
+        // A token bound to another wallet must not be told this shop's receiving address (final review item 4).
+        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample, otherAddr))
+        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample, null))
+        assertEquals(MerchantProfileResult.NotSet, merchantProfileReply(sample, ""))
+        assertEquals(MerchantProfileResult.Ok(sample), merchantProfileReply(sample, addr))
+    }
+    @Test fun firstAddressOfBoundAccount_resolves_the_accounts_first_address() {
+        val shop = account("shop", addr, otherAddr)
+        val other = account("other", thirdAddr)
+        assertEquals(addr, firstAddressOfBoundAccount(addr, listOf(other, shop)))
+        // Bound to the account's second address: the account's first address is what counts.
+        assertEquals(addr, firstAddressOfBoundAccount(otherAddr, listOf(other, shop)))
+        assertEquals(thirdAddr, firstAddressOfBoundAccount(thirdAddr, listOf(other, shop)))
+        // The bound account is gone from this phone.
+        assertNull(firstAddressOfBoundAccount(addr, listOf(other)))
+        assertNull(firstAddressOfBoundAccount(addr, emptyList()))
     }
     @Test fun terminalIdToKeep_decision() {
         val prev = TerminalLink("a", tok64, "1", "t_1")
@@ -137,7 +169,7 @@ class OnboardingRoutesTest {
     }
     @Test fun profile_reply_is_trimmed_and_has_no_control_characters() = runBlocking {
         val stored = sample.copy(name = "Jane\n", business_name = "\tShop ")
-        val reply = merchantProfileReply(stored)
+        val reply = merchantProfileReply(stored, addr)
         assertEquals(MerchantProfileResult.Ok(sample.copy(name = "Jane", business_name = "Shop")), reply)
         val r = routeAgentRequest("GET", "/v1/merchant/profile", hdr, "", Fake(profile = reply))
         assertEquals(200, r.status)

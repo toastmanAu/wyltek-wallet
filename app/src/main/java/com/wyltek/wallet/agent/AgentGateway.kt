@@ -34,6 +34,7 @@ import com.wyltek.wallet.agent.server.MerchantProfileResult
 import com.wyltek.wallet.agent.server.TerminalHello
 import com.wyltek.wallet.agent.server.TerminalHelloResult
 import com.wyltek.wallet.agent.server.helloValid
+import com.wyltek.wallet.agent.server.firstAddressOfBoundAccount
 import com.wyltek.wallet.agent.server.merchantProfileReply
 import com.wyltek.wallet.agent.server.terminalIdToKeep
 import com.wyltek.wallet.agent.server.terminalTokenAllowed
@@ -410,19 +411,24 @@ class AgentGateway(context: Context) : AgentDispatchPort {
     /** Every accepted terminal hello; replay = 1 so a wizard subscribing just after the hello still sees it. */
     val terminalHellos: kotlinx.coroutines.flow.SharedFlow<com.wyltek.wallet.feedback.TerminalLink> = _terminalHellos
 
-    /** Only the wizard's pairing token (id saved at minting); no scope check (that key is SEND_CKB only). */
-    private suspend fun terminalAuth(token: String): Boolean {
+    /**
+     * Only the wizard's pairing token (id saved at minting); no scope check (that key is SEND_CKB only).
+     * Returns the token's registry row when it is allowed, otherwise null.
+     */
+    private suspend fun terminalAuth(token: String): com.wyltek.wallet.agent.db.TokenRegistryEntity? {
         val reg = db.agentDao().tokenByString(token)
-        return terminalTokenAllowed(reg != null, reg?.revoked ?: false, reg?.tokenId, feedbackStore.pairingTokenId())
+        val allowed = terminalTokenAllowed(reg != null, reg?.revoked ?: false, reg?.tokenId, feedbackStore.pairingTokenId())
+        return reg?.takeIf { allowed }
     }
 
     override suspend fun merchantProfile(token: String, sourceIp: String, nowUnix: Long): MerchantProfileResult {
-        if (!terminalAuth(token)) return MerchantProfileResult.BadToken
-        return merchantProfileReply(feedbackStore.profile())
+        val reg = terminalAuth(token) ?: return MerchantProfileResult.BadToken
+        // Only the profile of the wallet this token is bound to (final review item 4).
+        return merchantProfileReply(feedbackStore.profile(), firstAddressOfBoundAccount(reg.account, repository.getAllAccounts()))
     }
 
     override suspend fun terminalHello(token: String, hello: TerminalHello, sourceIp: String, nowUnix: Long): TerminalHelloResult {
-        if (!terminalAuth(token)) return TerminalHelloResult.BadToken
+        if (terminalAuth(token) == null) return TerminalHelloResult.BadToken
         if (!helloValid(hello)) return TerminalHelloResult.BadRequest
         val link = com.wyltek.wallet.feedback.TerminalLink(
             hello.label, hello.feedback_token, hello.fw, terminalIdToKeep(feedbackStore.link(), hello.feedback_token)

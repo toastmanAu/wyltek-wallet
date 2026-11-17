@@ -107,11 +107,24 @@ fun helloValid(h: TerminalHello): Boolean =
     HELLO_LABEL.matches(h.label) && HELLO_TOKEN.matches(h.feedback_token) && HELLO_FW.matches(h.fw)
 
 /** A stored profile is only handed to a terminal when it passes the shared validator. */
-fun merchantProfileReply(stored: com.wyltek.wallet.feedback.MerchantProfile?): MerchantProfileResult =
-    if (stored != null && com.wyltek.wallet.feedback.profileValid(stored))
+/**
+ * The profile answer for a terminal whose token is bound to the account with first address [boundFirstAddress]: the
+ * stored profile only when it is valid and its ckb_address is that address, otherwise NotSet (404). A token bound to
+ * another wallet, or to an account no longer on this phone (null), is never told the shop's receiving address.
+ */
+fun merchantProfileReply(stored: com.wyltek.wallet.feedback.MerchantProfile?, boundFirstAddress: String?): MerchantProfileResult =
+    if (stored != null && boundFirstAddress != null && stored.ckb_address == boundFirstAddress &&
+        com.wyltek.wallet.feedback.profileValid(stored))
         // profileValid checks the trimmed text, so emit the trimmed copy (no stray control characters in the JSON).
         MerchantProfileResult.Ok(stored.copy(name = stored.name.trim(), business_name = stored.business_name.trim(), location = stored.location.trim()))
     else MerchantProfileResult.NotSet
+
+/**
+ * The first address of the account a token is bound to: the account on this phone that holds [tokenAccount] (the
+ * address the token was minted for) among its addresses. Null when no account holds it.
+ */
+fun firstAddressOfBoundAccount(tokenAccount: String, accounts: List<com.wyltek.wallet.core.model.WalletAccount>): String? =
+    accounts.firstOrNull { a -> a.addresses.any { it.bech32m == tokenAccount } }?.addresses?.firstOrNull()?.bech32m
 
 /** Keep the previous terminal id only when the terminal presents the same feedback token as before. */
 fun terminalIdToKeep(previous: com.wyltek.wallet.feedback.TerminalLink?, newToken: String): String? =
