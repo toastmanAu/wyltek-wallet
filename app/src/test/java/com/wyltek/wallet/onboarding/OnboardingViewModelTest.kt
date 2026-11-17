@@ -220,8 +220,8 @@ class OnboardingViewModelTest {
         val v = atWifiWithNewWallet()
         pair(v)
         val qr = v.state.value.qr!!
-        assertTrue(qr.combined.endsWith(""","start_block":"18499900"}"""))
-        assertTrue(qr.pairingOnly.endsWith(""","start_block":"18499900"}"""))
+        assertTrue(qr.combined.endsWith(""","start_block":18499900}"""))
+        assertTrue(qr.pairingOnly.endsWith(""","start_block":18499900}"""))
     }
 
     @Test fun startBlockAbsentForAPreExistingWallet() = runTest {
@@ -454,7 +454,7 @@ class OnboardingViewModelTest {
         advanceUntilIdle() // creation-time read happens now
         ports.tip = 5_000L
         pair(v)
-        assertTrue(v.state.value.qr!!.combined.endsWith(""","start_block":"900"}"""))
+        assertTrue(v.state.value.qr!!.combined.endsWith(""","start_block":900}"""))
         assertEquals(1, ports.tipReads)
     }
 
@@ -464,7 +464,7 @@ class OnboardingViewModelTest {
         advanceUntilIdle()
         ports.tip = 5_000L
         pair(v)
-        assertTrue(v.state.value.qr!!.combined.endsWith(""","start_block":"4900"}"""))
+        assertTrue(v.state.value.qr!!.combined.endsWith(""","start_block":4900}"""))
         assertEquals(2, ports.tipReads)
     }
 

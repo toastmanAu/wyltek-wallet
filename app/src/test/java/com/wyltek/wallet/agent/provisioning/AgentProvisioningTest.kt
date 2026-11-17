@@ -122,15 +122,23 @@ class AgentProvisioningTest {
     @Test
     fun `wifi and start_block are appended in order after the prepaid fields`() {
         val b = buildProvisioningBundle("d", "tok", PIN, wifi = WifiCreds("Shop WiFi", "pa\"ss\\word1"), startBlock = 21000000)!!
-        assertTrue(b.endsWith(""","wifi_ssid":"U2hvcCBXaUZp","wifi_pass":"cGEic3Ncd29yZDE","start_block":"21000000"}"""))
+        assertTrue(b.endsWith(""","wifi_ssid":"U2hvcCBXaUZp","wifi_pass":"cGEic3Ncd29yZDE","start_block":21000000}"""))
         val p = buildProvisioningBundle("d", "tok", PIN, "00".repeat(16), "11".repeat(8), WifiCreds("Shop WiFi", "pa\"ss\\word1"), 5)!!
         assertTrue(p.indexOf("\"merchant_id\"") < p.indexOf("\"wifi_ssid\""))
-        assertTrue(p.endsWith(""","start_block":"5"}"""))
+        assertTrue(p.endsWith(""","start_block":5}"""))
+    }
+
+    @Test
+    fun `start_block is a bare JSON number, the exact tail the terminal parses`() {
+        // The firmware reads only "start_block":<digits> (agent_svc.cpp); a quoted value is dropped silently.
+        val b = buildProvisioningBundle("d", "tok", PIN, startBlock = 21000000)!!
+        assertTrue(b.endsWith(""","start_block":21000000}"""))
+        assertFalse(b.contains(""""start_block":""""))
     }
 
     @Test
     fun `start_block alone and zero are emitted`() {
-        assertTrue(buildProvisioningBundle("d", "tok", PIN, startBlock = 0)!!.endsWith(""","tls_pin":"$PIN","start_block":"0"}"""))
+        assertTrue(buildProvisioningBundle("d", "tok", PIN, startBlock = 0)!!.endsWith(""","tls_pin":"$PIN","start_block":0}"""))
     }
 
     @Test

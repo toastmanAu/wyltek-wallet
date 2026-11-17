@@ -68,12 +68,12 @@ fun buildWifiBundle(wifi: WifiCreds): String {
  *
  * Optional, appended after any prepaid fields in this order, each only when non-null:
  *   ,"wifi_ssid":"<b64url>","wifi_pass":"<b64url>"   (UTF-8 bytes, base64url, NO padding; an open network has "wifi_pass":"")
- *   ,"start_block":"<decimal>"
+ *   ,"start_block":<decimal>   (a bare JSON number, NOT quoted: the POS matches `"start_block":` then digits)
  * An invalid [wifi] (see [wifiValid]) or a negative [startBlock] throws IllegalArgumentException; the message
  * never contains the password.
  *
  * Built as a manual string, not org.json.JSONObject: org.json is stubbed in JVM
- * unit tests. All values are quote-free by construction (UUID + URL-safe base64 + mDNS name + hex),
+ * unit tests. All values are quote-free by construction (UUID + URL-safe base64 + mDNS name + hex + digits),
  * so no escaping is required.
  */
 fun buildProvisioningBundle(
@@ -100,6 +100,6 @@ fun buildProvisioningBundle(
     } else {
         ""
     }
-    val start = if (startBlock != null) ""","start_block":"$startBlock"""" else ""
+    val start = if (startBlock != null) ""","start_block":$startBlock""" else ""
     return """{"device_id":"$id","token":"$token","service_name":"$svc","tls_pin":"$tlsPinHex"$prepaid$wifiFields$start}"""
 }
