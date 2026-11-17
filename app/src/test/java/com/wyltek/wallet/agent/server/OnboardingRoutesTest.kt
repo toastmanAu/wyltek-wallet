@@ -124,7 +124,30 @@ class OnboardingRoutesTest {
         assertEquals("t_1", terminalIdToKeep(prev, tok64))
         assertNull(terminalIdToKeep(prev, "b".repeat(64)))
         assertNull(terminalIdToKeep(prev, ""))
+        assertNull(terminalIdToKeep(prev.copy(feedbackToken = ""), ""))
+        assertNull(terminalIdToKeep(null, ""))
         assertNull(terminalIdToKeep(null, tok64))
+    }
+    @Test fun terminalTokenAllowed_table() {
+        assertFalse(terminalTokenAllowed(found = false, revoked = false, tokenId = "a", pairingTokenId = "a"))
+        assertFalse(terminalTokenAllowed(found = true, revoked = true, tokenId = "a", pairingTokenId = "a"))
+        assertFalse(terminalTokenAllowed(found = true, revoked = false, tokenId = "a", pairingTokenId = null))
+        assertFalse(terminalTokenAllowed(found = true, revoked = false, tokenId = "a", pairingTokenId = "b"))
+        assertTrue(terminalTokenAllowed(found = true, revoked = false, tokenId = "a", pairingTokenId = "a"))
+    }
+    @Test fun profile_reply_is_trimmed_and_has_no_control_characters() = runBlocking {
+        val stored = sample.copy(name = "Jane\n", business_name = "\tShop ")
+        val reply = merchantProfileReply(stored)
+        assertEquals(MerchantProfileResult.Ok(sample.copy(name = "Jane", business_name = "Shop")), reply)
+        val r = routeAgentRequest("GET", "/v1/merchant/profile", hdr, "", Fake(profile = reply))
+        assertEquals(200, r.status)
+        assertTrue(r.body.contains("\"name\":\"Jane\"") && r.body.contains("\"business_name\":\"Shop\""))
+        assertTrue(r.body.all { it.code >= 0x20 })
+    }
+    @Test fun hello_label_with_double_quote_is_400() = runBlocking {
+        val p = Fake(hello = TerminalHelloResult.Ok)
+        assertEquals(400, routeAgentRequest("POST", "/v1/terminal/hello", hdr, """{"label":"a\"b","feedback_token":"","fw":"1"}""", p).status)
+        assertEquals(0, p.helloCalls)
     }
     @Test fun hello_toString_redacts_token() {
         val s = TerminalHello("L", tok64, "1").toString()

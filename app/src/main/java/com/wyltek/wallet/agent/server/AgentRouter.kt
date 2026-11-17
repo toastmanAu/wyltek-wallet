@@ -160,12 +160,14 @@ suspend fun routeAgentRequest(
                 is MerchantProfileResult.Ok ->
                     // The terminal's parser is substring-based and cannot unescape: only emit a profile that
                     // passes the shared validator (printable ASCII, no quote/backslash), built by hand.
-                    if (merchantProfileReply(r.profile) !is MerchantProfileResult.Ok) RouteResult(404)
-                    else RouteResult(
-                        200, "application/json",
-                        "{\"name\":\"${r.profile.name}\",\"business_name\":\"${r.profile.business_name}\"," +
-                            "\"location\":\"${r.profile.location}\",\"ckb_address\":\"${r.profile.ckb_address}\"}"
-                    )
+                    when (val v = merchantProfileReply(r.profile)) {
+                        is MerchantProfileResult.Ok -> RouteResult(
+                            200, "application/json",
+                            "{\"name\":\"${v.profile.name}\",\"business_name\":\"${v.profile.business_name}\"," +
+                                "\"location\":\"${v.profile.location}\",\"ckb_address\":\"${v.profile.ckb_address}\"}"
+                        )
+                        else -> RouteResult(404)
+                    }
             }
         }
         method == "POST" && path == "/v1/terminal/hello" -> {

@@ -61,6 +61,14 @@ class FeedbackStoreTest {
         assertEquals(r, store.lastSubmission())
     }
 
+    @Test fun pairing_token_id_round_trips_and_never_throws() {
+        assertNull(store.pairingTokenId())
+        store.savePairingTokenId("tid_1")
+        assertEquals("tid_1", store.pairingTokenId())
+        assertEquals("tid_1", blobs.map["feedback.pairing_token_id"])
+        assertNull(FeedbackStore(ThrowingBlobs()).pairingTokenId())
+    }
+
     @Test fun profile_synced_hash_round_trips() {
         assertNull(store.profileSyncedHash())
         store.saveProfileSyncedHash("abc123")

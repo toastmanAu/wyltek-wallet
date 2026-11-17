@@ -108,8 +108,15 @@ fun helloValid(h: TerminalHello): Boolean =
 
 /** A stored profile is only handed to a terminal when it passes the shared validator. */
 fun merchantProfileReply(stored: com.wyltek.wallet.feedback.MerchantProfile?): MerchantProfileResult =
-    if (stored != null && com.wyltek.wallet.feedback.profileValid(stored)) MerchantProfileResult.Ok(stored) else MerchantProfileResult.NotSet
+    if (stored != null && com.wyltek.wallet.feedback.profileValid(stored))
+        // profileValid checks the trimmed text, so emit the trimmed copy (no stray control characters in the JSON).
+        MerchantProfileResult.Ok(stored.copy(name = stored.name.trim(), business_name = stored.business_name.trim(), location = stored.location.trim()))
+    else MerchantProfileResult.NotSet
 
 /** Keep the previous terminal id only when the terminal presents the same feedback token as before. */
 fun terminalIdToKeep(previous: com.wyltek.wallet.feedback.TerminalLink?, newToken: String): String? =
-    if (previous != null && previous.feedbackToken == newToken) previous.terminalId else null
+    if (previous != null && newToken.isNotEmpty() && previous.feedbackToken == newToken) previous.terminalId else null
+
+/** The terminal routes accept only the pairing token the wizard minted: known, unrevoked, and its id matches the stored one. */
+fun terminalTokenAllowed(found: Boolean, revoked: Boolean, tokenId: String?, pairingTokenId: String?): Boolean =
+    found && !revoked && pairingTokenId != null && tokenId == pairingTokenId

@@ -36,6 +36,7 @@ import com.wyltek.wallet.agent.server.TerminalHelloResult
 import com.wyltek.wallet.agent.server.helloValid
 import com.wyltek.wallet.agent.server.merchantProfileReply
 import com.wyltek.wallet.agent.server.terminalIdToKeep
+import com.wyltek.wallet.agent.server.terminalTokenAllowed
 import com.wyltek.wallet.prepaid.RoomVoucherStore
 import com.wyltek.wallet.prepaid.StaffKeyService
 import com.wyltek.wallet.prepaid.VoucherService
@@ -387,10 +388,10 @@ class AgentGateway(context: Context) : AgentDispatchPort {
     /** Every accepted terminal hello; replay = 1 so a wizard subscribing just after the hello still sees it. */
     val terminalHellos: kotlinx.coroutines.flow.SharedFlow<com.wyltek.wallet.feedback.TerminalLink> = _terminalHellos
 
-    /** Any known, unrevoked token; deliberately no scope check (the terminal's pairing key may be SEND_CKB only). */
+    /** Only the wizard's pairing token (id saved at minting); no scope check (that key is SEND_CKB only). */
     private suspend fun terminalAuth(token: String): Boolean {
-        val reg = db.agentDao().tokenByString(token) ?: return false
-        return !reg.revoked
+        val reg = db.agentDao().tokenByString(token)
+        return terminalTokenAllowed(reg != null, reg?.revoked ?: false, reg?.tokenId, feedbackStore.pairingTokenId())
     }
 
     override suspend fun merchantProfile(token: String, sourceIp: String, nowUnix: Long): MerchantProfileResult {
@@ -410,7 +411,9 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         if (link.feedbackToken.isNotEmpty() && profile != null && com.wyltek.wallet.feedback.profileValid(profile)) {
             gatewayScope.launch {
                 // Best effort: stage 2's view model retries. Never log the token or the exception text.
-                try { feedbackClient.putProfile(link.feedbackToken, profile) } catch (_: Exception) { }
+                try { feedbackClient.putProfile(link.feedbackToken, profile) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { }
             }
         }
         return TerminalHelloResult.Ok

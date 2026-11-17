@@ -61,6 +61,7 @@ private const val KEY_DRAFT: String = "feedback.draft"
 private const val KEY_DRAFT_UNREADABLE: String = "feedback.draft.unreadable"
 private const val KEY_LAST: String = "feedback.last"
 private const val KEY_SYNCED: String = "feedback.profile_synced"
+private const val KEY_PAIRING_TOKEN_ID: String = "feedback.pairing_token_id"
 
 /** Reads never throw (any failure in the blob source reads as absent); writes may still throw. */
 class FeedbackStore(private val blobs: KeyValueBlobs) {
@@ -91,6 +92,10 @@ class FeedbackStore(private val blobs: KeyValueBlobs) {
     /** SHA-256 of the profile JSON last accepted by PUT /v1/profile. */
     fun profileSyncedHash(): String? = try { blobs.load(KEY_SYNCED) } catch (_: Exception) { null }
     fun saveProfileSyncedHash(h: String) = blobs.store(KEY_SYNCED, h)
+
+    /** Id (not the secret) of the pairing token the setup wizard minted; the terminal routes accept only that token. */
+    fun pairingTokenId(): String? = try { blobs.load(KEY_PAIRING_TOKEN_ID) } catch (_: Exception) { null }
+    fun savePairingTokenId(id: String) = blobs.store(KEY_PAIRING_TOKEN_ID, id)
 
     /** A corrupt, wrong-shaped or incomplete blob reads as absent; reading never throws. */
     private inline fun <reified T> read(key: String): T? {
