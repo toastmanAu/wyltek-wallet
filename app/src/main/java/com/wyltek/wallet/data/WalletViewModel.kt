@@ -493,6 +493,16 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /** Drops an unverified pending creation (phrase, name, type, network); accounts and createdMnemonic untouched. */
+    fun discardPendingCreation() {
+        _uiState.value = _uiState.value.copy(
+            pendingMnemonic = null,
+            pendingWalletName = null,
+            pendingWalletType = null,
+            pendingWalletNetwork = null
+        )
+    }
+
     fun clearStaleCreationState() {
         _uiState.value = _uiState.value.copy(createdMnemonic = null)
     }

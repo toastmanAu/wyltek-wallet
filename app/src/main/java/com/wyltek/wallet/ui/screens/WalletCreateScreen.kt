@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import com.wyltek.wallet.core.model.AccountType
 import com.wyltek.wallet.ui.theme.*
 import com.wyltek.wallet.data.WalletViewModel
+import com.wyltek.wallet.onboarding.pendingBelongsToMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,6 +27,16 @@ fun WalletCreateScreen(
 
     LaunchedEffect(Unit) {
         viewModel.clearStaleCreationState()
+        val pending = viewModel.uiState.value
+        if (!pendingBelongsToMode(
+                pending.pendingMnemonic != null,
+                pending.pendingWalletNetwork,
+                pending.pendingWalletType,
+                merchantMode
+            )
+        ) {
+            viewModel.discardPendingCreation()
+        }
     }
 
     Scaffold(

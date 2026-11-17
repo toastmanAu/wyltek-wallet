@@ -21,4 +21,33 @@ class MerchantWalletTest {
     @Test fun noPendingFollowsCurrentMainnet() {
         assertEquals(NetworkType.MAINNET, confirmNetwork(null, NetworkType.MAINNET))
     }
+
+    private val M = NetworkType.MAINNET
+    private val T = NetworkType.TESTNET
+    private val C = AccountType.CLASSIC
+
+    @Test fun nothingPendingBelongsToEitherMode() {
+        assertEquals(true, pendingBelongsToMode(false, null, null, true))
+        assertEquals(true, pendingBelongsToMode(false, null, null, false))
+    }
+
+    @Test fun merchantPendingKeptInMerchantMode() {
+        assertEquals(true, pendingBelongsToMode(true, M, C, true))
+    }
+
+    @Test fun merchantPendingDiscardedInNormalMode() {
+        assertEquals(false, pendingBelongsToMode(true, M, C, false))
+    }
+
+    @Test fun normalPendingDiscardedInMerchantMode() {
+        assertEquals(false, pendingBelongsToMode(true, null, AccountType.POST_QUANTUM, true))
+        assertEquals(false, pendingBelongsToMode(true, null, AccountType.HYBRID, true))
+        assertEquals(false, pendingBelongsToMode(true, null, C, true))
+        assertEquals(false, pendingBelongsToMode(true, T, C, true))
+    }
+
+    @Test fun normalPendingKeptInNormalMode() {
+        assertEquals(true, pendingBelongsToMode(true, null, C, false))
+        assertEquals(true, pendingBelongsToMode(true, null, AccountType.HYBRID, false))
+    }
 }
