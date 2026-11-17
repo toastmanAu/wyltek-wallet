@@ -1,0 +1,308 @@
+{
+  "id": "kenya-pilot-v1",
+  "title": "Blackbox Kenya Pilot Merchant Feedback",
+  "intro": "Thank you for taking part in the Blackbox Kenya Pilot. Please answer based on what you experienced during normal business use. Specific examples, including delays, failed payments and workarounds, are especially helpful. Please do not include customer names, phone numbers, account details or other personal information.",
+  "scale": "Rating scale 1 = very poor • 3 = acceptable • 5 = excellent • N/O = not observed or not applicable. Use N/O where you cannot judge an item.",
+  "sections": [
+    {
+      "title": "1. Your pilot experience",
+      "questions": [
+        {
+          "id": "business_type",
+          "type": "text",
+          "label": "Business type"
+        },
+        {
+          "id": "role",
+          "type": "text",
+          "label": "Your role"
+        },
+        {
+          "id": "duration",
+          "type": "choice",
+          "label": "How long did you use Blackbox?",
+          "options": [
+            "1 day or less",
+            "2–3 days",
+            "4–7 days",
+            "More than 7 days"
+          ]
+        },
+        {
+          "id": "staff_count",
+          "type": "choice",
+          "label": "How many staff used it?",
+          "options": [
+            "Just me",
+            "2–3",
+            "4 or more"
+          ]
+        },
+        {
+          "id": "attempts_band",
+          "type": "choice",
+          "label": "About how many payment attempts did you make?",
+          "options": [
+            "1–5",
+            "6–20",
+            "21 or more",
+            "Not sure"
+          ]
+        },
+        {
+          "id": "methods_tried",
+          "type": "text",
+          "label": "Payment method(s) you tried"
+        }
+      ]
+    },
+    {
+      "title": "2. Setup and support",
+      "questions": [
+        {
+          "id": "setup_ease",
+          "type": "rating",
+          "label": "How easy was it to get the terminal ready for use?",
+          "comment": true
+        },
+        {
+          "id": "setup_guidance",
+          "type": "rating",
+          "label": "How clear and helpful were the setup instructions or guidance?",
+          "comment": true
+        },
+        {
+          "id": "help_needed",
+          "type": "multi",
+          "label": "Did you need help during setup or use?",
+          "options": [
+            "No",
+            "Yes, during setup",
+            "Yes, during use"
+          ],
+          "exclusive": "No"
+        },
+        {
+          "id": "help_detail",
+          "type": "text",
+          "label": "If yes, what help did you need, and was it resolved?"
+        }
+      ]
+    },
+    {
+      "title": "3. Payment experience",
+      "intro": "Think about the payments you attempted. If you can, give approximate counts; exact figures are not required.",
+      "questions": [
+        {
+          "id": "pay_ease",
+          "type": "rating",
+          "label": "How easy was it to start and complete a payment on the terminal?",
+          "comment": true
+        },
+        {
+          "id": "pay_status_clarity",
+          "type": "rating",
+          "label": "How clearly did the terminal show whether a payment was successful, pending or unsuccessful, so you knew what to do next?",
+          "comment": true
+        },
+        {
+          "id": "pay_time",
+          "type": "rating",
+          "label": "How acceptable was the time from starting a payment to seeing its outcome?",
+          "comment": true
+        },
+        {
+          "id": "receipt_quality",
+          "type": "rating",
+          "label": "If a receipt or transaction record was produced, how clear and useful was it?",
+          "comment": true
+        },
+        {
+          "id": "n_attempted",
+          "type": "count",
+          "label": "Payment outcomes (approximate): attempted"
+        },
+        {
+          "id": "n_completed",
+          "type": "count",
+          "label": "Completed"
+        },
+        {
+          "id": "n_failed",
+          "type": "count",
+          "label": "Failed or cancelled"
+        },
+        {
+          "id": "n_retry",
+          "type": "count",
+          "label": "Needed a retry or workaround"
+        },
+        {
+          "id": "problem_payment",
+          "type": "text",
+          "label": "Describe one payment that failed, took longer than expected, or caused confusion. What were you trying to do, what happened, and how did you resolve it?"
+        },
+        {
+          "id": "outage",
+          "type": "choice",
+          "label": "Did the terminal lose network or power, freeze, or need a restart?",
+          "options": [
+            "No",
+            "Yes",
+            "Not sure"
+          ]
+        },
+        {
+          "id": "outage_detail",
+          "type": "text",
+          "label": "If yes, what happened to the payment or sale, and could you continue afterwards?"
+        }
+      ]
+    },
+    {
+      "title": "4. Customer and staff experience",
+      "questions": [
+        {
+          "id": "customer_ease",
+          "type": "rating",
+          "label": "If you observed customers using the payment flow, how easy did they seem to find it?",
+          "comment": true
+        },
+        {
+          "id": "customer_comments",
+          "type": "text",
+          "label": "Did any customer comment on the payment experience? What did they say or how did they react?"
+        },
+        {
+          "id": "staff_ease",
+          "type": "rating",
+          "label": "If other staff used the terminal, how easily could they use it without your help?",
+          "comment": true
+        }
+      ]
+    },
+    {
+      "title": "5. Hardware",
+      "questions": [
+        {
+          "id": "hw_fit",
+          "type": "rating",
+          "label": "How well did the terminal fit and stay stable in your checkout area?"
+        },
+        {
+          "id": "hw_screen_read",
+          "type": "rating",
+          "label": "How easy was the screen to read in your shop's lighting?"
+        },
+        {
+          "id": "hw_controls",
+          "type": "rating",
+          "label": "How easy were the screen and controls to use during checkout?"
+        },
+        {
+          "id": "hw_scanner",
+          "type": "rating",
+          "label": "If used, how well did the scanner work for your products or payment codes?"
+        },
+        {
+          "id": "hw_printer",
+          "type": "rating",
+          "label": "If used, how well did the printer and receipt work?"
+        },
+        {
+          "id": "hw_cables",
+          "type": "rating",
+          "label": "How practical were the power cable and other connections?"
+        },
+        {
+          "id": "hw_sturdy",
+          "type": "rating",
+          "label": "How sturdy and comfortable did the terminal feel during use?"
+        },
+        {
+          "id": "hw_problem",
+          "type": "text",
+          "label": "Did you notice any hardware problem, such as heat, scanning or printing difficulty, awkward placement, or a cable issue? Please describe when it happened."
+        }
+      ]
+    },
+    {
+      "title": "6. Fit with your business",
+      "questions": [
+        {
+          "id": "fit_routine",
+          "type": "rating",
+          "label": "How well did Blackbox fit into your usual checkout routine?",
+          "comment": true
+        },
+        {
+          "id": "fit_alongside",
+          "type": "rating",
+          "label": "How easy was it to use alongside your existing payment methods?",
+          "comment": true
+        },
+        {
+          "id": "fit_records",
+          "type": "rating",
+          "label": "How useful were the payment records for tracking or reconciliation?",
+          "comment": true
+        },
+        {
+          "id": "unsupported_method",
+          "type": "choice",
+          "label": "Did a customer want to use a payment method that Blackbox did not support?",
+          "options": [
+            "No",
+            "Yes",
+            "Not sure"
+          ]
+        },
+        {
+          "id": "unsupported_detail",
+          "type": "text",
+          "label": "If yes, which method, and what happened?"
+        }
+      ]
+    },
+    {
+      "title": "7. Overall feedback",
+      "questions": [
+        {
+          "id": "best",
+          "type": "text",
+          "label": "What worked best for you?"
+        },
+        {
+          "id": "worst",
+          "type": "text",
+          "label": "What caused the most confusion, delay or extra work?"
+        },
+        {
+          "id": "one_change",
+          "type": "text",
+          "label": "What single change would make Blackbox more useful for your business?"
+        },
+        {
+          "id": "would_use",
+          "type": "choice",
+          "label": "If Blackbox were available for your business, would you consider using it?",
+          "options": [
+            "Yes",
+            "No",
+            "Unsure"
+          ]
+        },
+        {
+          "id": "would_use_why",
+          "type": "text",
+          "label": "Why?"
+        },
+        {
+          "id": "anything_else",
+          "type": "text",
+          "label": "Anything else you would like the team to know?"
+        }
+      ]
+    }
+  ]
+}
