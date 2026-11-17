@@ -24,6 +24,9 @@ import com.wyltek.wallet.agent.provisioning.prepaidBundleFields
 import com.wyltek.wallet.agent.provisioning.pinPrefix
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import com.wyltek.wallet.agent.AUTO_LIMIT_ERROR
+import com.wyltek.wallet.agent.autoLimitBlocksMint
+import com.wyltek.wallet.agent.parseAutoLimitCkb
 import com.wyltek.wallet.agent.ui.AgentViewModel
 import com.wyltek.wallet.core.native.CapInfo
 import com.wyltek.wallet.core.native.Scope
@@ -352,6 +355,8 @@ private fun MintTokenForm(
     // CKB cap fields
     var cumulativeCkb by remember { mutableStateOf("") }
     var autoLimitCkb by remember { mutableStateOf("") }
+    // A blank or zero limit must not mint: in the policy an auto limit of 0 means every send is automatic.
+    val autoLimitInvalid = autoLimitBlocksMint(scopeSendCkb, autoLimitCkb)
 
     // Optional fields
     var ttlHours by remember { mutableStateOf("") }
@@ -446,6 +451,7 @@ private fun MintTokenForm(
                 value = cumulativeCkb,
                 onValueChange = { cumulativeCkb = it },
                 label = { Text("Cumulative cap (CKB)") },
+                supportingText = { Text("0 = no lifetime limit") },
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = NeonCyan,
@@ -456,6 +462,11 @@ private fun MintTokenForm(
                 value = autoLimitCkb,
                 onValueChange = { autoLimitCkb = it },
                 label = { Text("Auto-approve limit per tx (CKB)") },
+                isError = autoLimitInvalid,
+                supportingText = {
+                    if (autoLimitInvalid) Text(AUTO_LIMIT_ERROR)
+                    else Text("Sends at or below this go out automatically; anything above asks you first.")
+                },
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = NeonCyan,
@@ -507,8 +518,10 @@ private fun MintTokenForm(
                         if (scopePrepaid) add(Scope.PREPAID_SETTLE)
                     }
                     val cumulative = (cumulativeCkb.toLongOrNull() ?: 0L) * 100_000_000L
-                    val autoLimit = (autoLimitCkb.toLongOrNull() ?: 0L) * 100_000_000L
-                    val caps = if (scopeSendCkb) {
+                    // Never fall back to 0: an auto limit of 0 means every send is automatic.
+                    val autoLimit = parseAutoLimitCkb(autoLimitCkb)
+                    if (scopeSendCkb && autoLimit == null) return@Button
+                    val caps = if (scopeSendCkb && autoLimit != null) {
                         listOf(
                             CapInfo(
                                 asset = "CKB",
@@ -536,7 +549,8 @@ private fun MintTokenForm(
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = selectedAccount.isNotBlank() && (scopeSendCkb || scopeSendUdt || scopeDao || scopeMessaging || scopePrepaid),
+                enabled = selectedAccount.isNotBlank() && (scopeSendCkb || scopeSendUdt || scopeDao || scopeMessaging || scopePrepaid) &&
+                    !autoLimitInvalid,
                 colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)
             ) {
                 Text("Mint Token", color = DarkBackground)
