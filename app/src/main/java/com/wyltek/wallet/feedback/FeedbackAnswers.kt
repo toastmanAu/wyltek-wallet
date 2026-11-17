@@ -25,7 +25,7 @@ data class FeedbackAnswers(val values: Map<String, Answer> = emptyMap()) {
 
     /** Blank after trimming removes the key; otherwise the raw text is kept so typing a trailing space is not fought. */
     fun withText(key: String, raw: String): FeedbackAnswers =
-        if (raw.isBlank()) without(key) else with(key, Answer.Text(raw))
+        if (jsBlank(raw)) without(key) else with(key, Answer.Text(raw))
 
     /** [cleared] removes the key; otherwise [value] (null = N/O) is stored. */
     fun withRating(id: String, value: Int?, cleared: Boolean = false): FeedbackAnswers =
@@ -97,7 +97,7 @@ data class FeedbackAnswers(val values: Map<String, Answer> = emptyMap()) {
         }
 
         private fun parseText(element: JsonElement): Answer? =
-            (element as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.let { Answer.Text(it.content) }
+            (element as? JsonPrimitive)?.takeIf { it.isString && !jsBlank(it.content) }?.let { Answer.Text(it.content) }
 
         private fun parseRating(element: JsonElement): Answer? {
             val p: JsonPrimitive = element as? JsonPrimitive ?: return null
@@ -120,12 +120,26 @@ data class FeedbackAnswers(val values: Map<String, Answer> = emptyMap()) {
 }
 
 private fun Answer.toJson(): JsonElement = when (this) {
-    is Answer.Text -> JsonPrimitive(value.trim())
+    is Answer.Text -> JsonPrimitive(jsTrim(value))
     is Answer.Rating -> if (value == null) JsonPrimitive(NOT_OBSERVED) else JsonPrimitive(value)
     is Answer.Choice -> JsonPrimitive(value)
     is Answer.Multi -> JsonArray(values.map { JsonPrimitive(it) })
     is Answer.Count -> JsonPrimitive(value)
 }
+
+/**
+ * ECMAScript WhiteSpace + LineTerminator (ES spec tables, matches JS String.prototype.trim), written out
+ * as code points so it does not depend on the JVM's Unicode tables. The Worker trims with JS trim().
+ */
+private fun isJsWhitespace(c: Char): Boolean = when (c.code) {
+    0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680,
+    in 0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF -> true
+    else -> false
+}
+
+private fun jsTrim(s: String): String = s.trim(::isJsWhitespace)
+
+private fun jsBlank(s: String): Boolean = s.all(::isJsWhitespace)
 
 private data class Slot(val question: Question, val isComment: Boolean)
 
@@ -137,7 +151,7 @@ private fun slotFor(schema: FeedbackSchema, key: String): Slot? {
 }
 
 private fun validText(a: Answer): Boolean {
-    val t: String = (a as? Answer.Text)?.value?.trim() ?: return false
+    val t: String = (a as? Answer.Text)?.value?.let(::jsTrim) ?: return false
     return t.length in 1..MAX_TEXT
 }
 

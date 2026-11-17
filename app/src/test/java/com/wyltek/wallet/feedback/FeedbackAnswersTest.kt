@@ -71,6 +71,22 @@ class FeedbackAnswersTest {
         assertEquals("Owner", a.toJson()["role"]!!.toString().trim('"'))
     }
 
+    @Test fun trimming_uses_the_exact_ecmascript_whitespace_set() {
+        val bom = "\uFEFF"
+        assertFalse(FeedbackAnswers().withText("role", bom).values.containsKey("role"))
+        assertFalse(FeedbackAnswers().withText("role", "  \u3000").values.containsKey("role"))
+        assertEquals("Owner", FeedbackAnswers().withText("role", bom + "Owner ").toJson()["role"]!!.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        val long = FeedbackAnswers().withText("best", bom + "x".repeat(2000))
+        assertNull(validateAnswers(s, long))
+        assertEquals(2000, (long.toJson()["best"] as kotlinx.serialization.json.JsonPrimitive).content.length)
+        val ctl = FeedbackAnswers().withText("role", "\u001Cx")
+        assertEquals(Answer.Text("\u001Cx"), ctl.values["role"])
+        assertNull(validateAnswers(s, ctl))
+        assertEquals("\u001Cx", (ctl.toJson()["role"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("bad:role", validateAnswers(s, FeedbackAnswers(mapOf("role" to Answer.Text(bom)))))
+        assertTrue(FeedbackAnswers.fromJson(s, obj("""{"role":"\uFEFF"}""")).values.isEmpty())
+    }
+
     @Test fun count_ignores_non_digits_and_caps_at_one_million() {
         assertEquals(Answer.Count(12), FeedbackAnswers().withCount("n_attempted", "12a").values["n_attempted"])
         val big = FeedbackAnswers().withCount("n_attempted", "9999999")
