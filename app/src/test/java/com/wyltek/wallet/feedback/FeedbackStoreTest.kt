@@ -15,6 +15,12 @@ private class MapBlobs : KeyValueBlobs {
     override fun delete(key: String) { map.remove(key) }
 }
 
+private class ThrowingBlobs : KeyValueBlobs {
+    override fun load(key: String): String? = throw RuntimeException("keystore failure")
+    override fun store(key: String, value: String) = Unit
+    override fun delete(key: String) = Unit
+}
+
 class FeedbackStoreTest {
     private val blobs = MapBlobs()
     private val store = FeedbackStore(blobs)
@@ -154,5 +160,34 @@ class FeedbackStoreTest {
 
     @Test fun profile_valid_trims_before_checking() {
         assertTrue(profileValid(profile.copy(name = "  " + "a".repeat(64) + "  ")))
+    }
+
+    @Test fun profile_blob_with_an_unknown_key_still_reads() {
+        blobs.map["feedback.profile"] =
+            """{"name":"Njeri","business_name":"Shop","location":"Nairobi","ckb_address":"ckb1abc","future_field":"x"}"""
+        assertEquals(MerchantProfile("Njeri", "Shop", "Nairobi", "ckb1abc"), store.profile())
+    }
+
+    @Test fun link_blob_with_an_unknown_key_still_reads() {
+        blobs.map["feedback.link"] = """{"label":"C","feedbackToken":"t","fw":"1","terminalId":"t_1","future_field":7}"""
+        assertEquals(TerminalLink("C", "t", "1", "t_1"), store.link())
+    }
+
+    @Test fun profile_text_charset_boundaries() {
+        val accepted = mapOf("U+0020 inside" to "a b", "U+0021" to "!", "U+0023" to "#", "U+005B" to "[", "U+005D" to "]", "U+007E" to "~")
+        for ((label, v) in accepted) assertTrue("$label should be accepted", profileValid(profile.copy(name = v)))
+        val rejected = mapOf("U+001F" to "a\u001fb", "U+0022" to "a\"b", "U+005C" to "a\\b", "U+007F" to "a\u007fb", "U+0080" to "a\u0080b")
+        for ((label, v) in rejected) assertFalse("$label should be rejected", profileValid(profile.copy(name = v)))
+        assertTrue(profileValid(profile.copy(name = "!#[]~")))
+        assertFalse(profileValid(profile.copy(name = "\u007f")))
+    }
+
+    @Test fun reads_never_throw_when_the_blob_source_throws() {
+        val s = FeedbackStore(ThrowingBlobs())
+        assertNull(s.profile())
+        assertNull(s.link())
+        assertEquals(FeedbackDraft(), s.draft())
+        assertNull(s.lastSubmission())
+        assertNull(s.profileSyncedHash())
     }
 }

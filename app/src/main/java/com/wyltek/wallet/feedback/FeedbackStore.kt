@@ -44,6 +44,7 @@ private const val KEY_DRAFT: String = "feedback.draft"
 private const val KEY_LAST: String = "feedback.last"
 private const val KEY_SYNCED: String = "feedback.profile_synced"
 
+/** Reads never throw (any failure in the blob source reads as absent); writes may still throw. */
 class FeedbackStore(private val blobs: KeyValueBlobs) {
     fun profile(): MerchantProfile? = read(KEY_PROFILE)
     fun saveProfile(p: MerchantProfile) = write(KEY_PROFILE, p)
@@ -58,15 +59,14 @@ class FeedbackStore(private val blobs: KeyValueBlobs) {
     fun saveLastSubmission(r: SubmissionRecord) = write(KEY_LAST, r)
 
     /** SHA-256 of the profile JSON last accepted by PUT /v1/profile. */
-    fun profileSyncedHash(): String? = blobs.load(KEY_SYNCED)
+    fun profileSyncedHash(): String? = try { blobs.load(KEY_SYNCED) } catch (_: Exception) { null }
     fun saveProfileSyncedHash(h: String) = blobs.store(KEY_SYNCED, h)
 
     /** A corrupt, wrong-shaped or incomplete blob reads as absent; reading never throws. */
     private inline fun <reified T> read(key: String): T? {
-        val raw = blobs.load(key) ?: return null
         return try {
-            blobJson.decodeFromString<T>(raw)
-        } catch (_: IllegalArgumentException) { // SerializationException extends it
+            blobJson.decodeFromString<T>(blobs.load(key) ?: return null)
+        } catch (_: Exception) { // SerializationException, or a failing blob source (keystore)
             null
         }
     }
