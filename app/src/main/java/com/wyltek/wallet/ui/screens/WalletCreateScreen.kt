@@ -16,9 +16,10 @@ import com.wyltek.wallet.data.WalletViewModel
 fun WalletCreateScreen(
     onBack: () -> Unit = {},
     onVerify: () -> Unit = {},
-    viewModel: WalletViewModel
+    viewModel: WalletViewModel,
+    merchantMode: Boolean = false
 ) {
-    var walletName by remember { mutableStateOf("") }
+    var walletName by remember { mutableStateOf(if (merchantMode) "Merchant wallet" else "") }
     var selectedType by remember { mutableIntStateOf(0) }
     val types = listOf("Classic CKB", "Post-Quantum CKB", "Hybrid")
     val uiState by viewModel.uiState.collectAsState()
@@ -60,25 +61,33 @@ fun WalletCreateScreen(
                 )
             )
 
-            Text(
-                text = "Account Type",
-                style = MaterialTheme.typography.labelLarge,
-                color = TextSecondary
-            )
+            if (merchantMode) {
+                Text(
+                    text = "This wallet will receive your shop's payments on the CKB main network.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            } else {
+                Text(
+                    text = "Account Type",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextSecondary
+                )
 
-            types.forEachIndexed { index, type ->
-                Card(
-                    onClick = { selectedType = index },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (selectedType == index) DarkSurfaceVariant else CardBackground
-                    )
-                ) {
-                    Text(
-                        text = type,
-                        modifier = Modifier.padding(16.dp),
-                        color = if (selectedType == index) NeonCyan else TextPrimary
-                    )
+                types.forEachIndexed { index, type ->
+                    Card(
+                        onClick = { selectedType = index },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selectedType == index) DarkSurfaceVariant else CardBackground
+                        )
+                    ) {
+                        Text(
+                            text = type,
+                            modifier = Modifier.padding(16.dp),
+                            color = if (selectedType == index) NeonCyan else TextPrimary
+                        )
+                    }
                 }
             }
 
@@ -170,6 +179,10 @@ fun WalletCreateScreen(
                 else -> {
                     Button(
                         onClick = {
+                            if (merchantMode) {
+                                viewModel.createMerchantWallet(walletName)
+                                return@Button
+                            }
                             val accountType = when (selectedType) {
                                 0 -> AccountType.CLASSIC
                                 1 -> AccountType.POST_QUANTUM

@@ -3,6 +3,8 @@ package com.wyltek.wallet.data
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.wyltek.wallet.onboarding.confirmNetwork
+import com.wyltek.wallet.onboarding.merchantCreationPlan
 import com.wyltek.wallet.core.assets.AssetInfo
 import com.wyltek.wallet.core.assets.AssetType
 import com.wyltek.wallet.core.assets.CustomTokenDefinition
@@ -48,6 +50,7 @@ data class WalletUiState(
     val pendingMnemonic: String? = null,
     val pendingWalletName: String? = null,
     val pendingWalletType: AccountType? = null,
+    val pendingWalletNetwork: NetworkType? = null,
     val lastTxHash: String? = null,
     val lastTxStatus: TxStatus? = null,
     val addressCopied: Boolean = false,
@@ -332,20 +335,28 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         syncJob = null
     }
 
-    fun createWallet(name: String, type: AccountType) {
+    fun createWallet(name: String, type: AccountType, pendingNetwork: NetworkType? = null) {
         val mnemonic = repository.generateMnemonicOnly()
         _uiState.value = _uiState.value.copy(
             pendingMnemonic = mnemonic,
             pendingWalletName = name,
-            pendingWalletType = type
+            pendingWalletType = type,
+            pendingWalletNetwork = pendingNetwork
         )
+    }
+
+    /** Merchant path: classic account on mainnet, created only after phrase verification. */
+    fun createMerchantWallet(name: String) {
+        val plan = merchantCreationPlan()
+        switchNetwork(plan.network)
+        createWallet(name, plan.type, plan.network)
     }
 
     fun confirmWalletCreation() {
         val mnemonic = _uiState.value.pendingMnemonic ?: return
         val name = _uiState.value.pendingWalletName ?: return
         val type = _uiState.value.pendingWalletType ?: return
-        val network = _uiState.value.currentNetwork
+        val network = confirmNetwork(_uiState.value.pendingWalletNetwork, _uiState.value.currentNetwork)
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
@@ -361,7 +372,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                         createdMnemonic = mnemonic,
                         pendingMnemonic = null,
                         pendingWalletName = null,
-                        pendingWalletType = null
+                        pendingWalletType = null,
+                        pendingWalletNetwork = null
                     )
                 }
                 is WalletResult.Error -> {
@@ -370,7 +382,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                         error = result.message,
                         pendingMnemonic = null,
                         pendingWalletName = null,
-                        pendingWalletType = null
+                        pendingWalletType = null,
+                        pendingWalletNetwork = null
                     )
                 }
             }
@@ -475,7 +488,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             createdMnemonic = null,
             pendingMnemonic = null,
             pendingWalletName = null,
-            pendingWalletType = null
+            pendingWalletType = null,
+            pendingWalletNetwork = null
         )
     }
 
