@@ -87,6 +87,8 @@ data class OnboardingUiState(
     val wifi: WifiCreds = WifiCreds("", ""),
     val wifiError: String? = null,
     val qr: PairingQr? = null,
+    /** False when the combined code is too long for the terminal's scanner ([combinedCodeOffered]): split mode only. */
+    val combinedOffered: Boolean = true,
     val splitQr: Boolean = false,
     /** In split mode: 0 = the Wi-Fi code, 1 = the pairing code. */
     val splitPage: Int = 0,
@@ -177,6 +179,15 @@ fun chooseMerchantAccount(accounts: List<WalletAccount>, active: WalletAccount?,
 
 private fun addressChangeNote(savedAddress: String?, chosenAddress: String?): String? =
     if (savedAddress != null && chosenAddress != null && savedAddress != chosenAddress) ADDRESS_CHANGE_NOTE else null
+
+/**
+ * The longest combined code the wizard shows. The terminal's scan buffer holds 1023 characters and truncates the rest
+ * silently, so this leaves a margin below it.
+ */
+const val MAX_COMBINED_QR_CHARS: Int = 1000
+
+/** True when [combined] fits the terminal's scanner; otherwise the Pair step shows only the two split codes. */
+fun combinedCodeOffered(combined: String): Boolean = combined.length <= MAX_COMBINED_QR_CHARS
 
 /** "ckb1qzda0cr" -> "ckb1 qzda 0cr": easier to compare by eye with the terminal's screen. */
 fun groupsOfFour(s: String): String = s.chunked(4).joinToString(" ")
@@ -386,7 +397,7 @@ class OnboardingViewModel(
 
     fun showSplitQr() = _state.update { if (it.qr == null) it else it.copy(splitQr = true, splitPage = 0) }
     fun nextSplitQr() = _state.update { if (it.splitQr) it.copy(splitPage = 1) else it }
-    fun showCombinedQr() = _state.update { it.copy(splitQr = false, splitPage = 0) }
+    fun showCombinedQr() = _state.update { if (it.combinedOffered) it.copy(splitQr = false, splitPage = 0) else it }
 
     /**
      * One step back. False means "leave the wizard": there is no way back from Details into wallet creation,
@@ -504,7 +515,11 @@ class OnboardingViewModel(
             null
         } ?: return failPair("The pairing code could not be built. Try again.")
         if (_state.value.step != WizardStep.PAIR) return
-        _state.update { it.copy(qr = qr, busy = false, error = null) }
+        // A combined code longer than the scanner's buffer would be cut off without a word: open on the split codes.
+        val offered = combinedCodeOffered(qr.combined)
+        _state.update {
+            it.copy(qr = qr, busy = false, error = null, combinedOffered = offered, splitQr = !offered, splitPage = 0)
+        }
         listenForHello()
     }
 

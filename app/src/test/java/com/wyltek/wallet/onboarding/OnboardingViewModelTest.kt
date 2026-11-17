@@ -49,6 +49,7 @@ private class MemBlobs : KeyValueBlobs {
 private class FakePorts : OnboardingPorts {
     val minted: MutableList<TokenSpec> = mutableListOf()
     var tokenId: String = "tid-1"
+    var token: String = SECRET_TOKEN
     var gatewayStarts: Int = 0
     var gatewayOk: Boolean = true
     var tip: Long? = 18_500_000L
@@ -64,7 +65,7 @@ private class FakePorts : OnboardingPorts {
         minted.add(spec)
         duringMint?.invoke()
         mintGate?.await()
-        return MintedToken(SECRET_TOKEN, tokenId)
+        return MintedToken(token, tokenId)
     }
     override suspend fun mainnetTip(): Long? { tipReads++; return tip }
 }
@@ -626,6 +627,43 @@ class OnboardingViewModelTest {
         assertEquals(wizardTokenSpec(ADDR, clockSeconds - 60), ports.minted[0])
         assertEquals(wizardTokenSpec(ADDR, clockSeconds), ports.minted[1])
         assertTrue(ports.minted[0] != ports.minted[1])
+    }
+
+    // ── Final fix wave: QR length ────────────────────────────────────────────
+
+    @Test fun combinedCodeIsOfferedUpTo1000Characters() {
+        assertTrue(combinedCodeOffered("a".repeat(999)))
+        assertTrue(combinedCodeOffered("a".repeat(1000)))
+        assertFalse(combinedCodeOffered("a".repeat(1001)))
+    }
+
+    @Test fun aShortBundleOpensOnTheCombinedCode() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertTrue(v.state.value.qr!!.combined.length <= 1000)
+        assertTrue(v.state.value.combinedOffered)
+        assertFalse(v.state.value.splitQr)
+    }
+
+    @Test fun aBundleOver1000CharactersOpensInSplitModeAndNeverOffersTheCombinedCode() = runTest {
+        ports.token = "A".repeat(900) // a real token is ~750 characters
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        val s = v.state.value
+        assertTrue(s.qr!!.combined.length > 1000)
+        assertFalse(s.combinedOffered)
+        assertTrue(s.splitQr)
+        assertEquals(0, s.splitPage)
+        v.nextSplitQr()
+        v.showCombinedQr() // ignored: the terminal's scanner would truncate it
+        assertTrue(v.state.value.splitQr)
+        assertEquals(1, v.state.value.splitPage)
+        // Leaving and coming back decides again, still split.
+        v.back()
+        pair(v)
+        assertTrue(v.state.value.splitQr)
+        assertFalse(v.state.value.combinedOffered)
+        assertEquals(0, v.state.value.splitPage)
     }
 
     @Test fun mintedTokenToStringIsRedacted() {

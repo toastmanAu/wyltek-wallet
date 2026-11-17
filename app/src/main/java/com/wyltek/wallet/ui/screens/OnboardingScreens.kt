@@ -359,7 +359,9 @@ private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -
                                 Text("Next", color = DarkBackground)
                             }
                         }
-                        TextButton(onClick = vm::showCombinedQr) { Text("Back to a single code", color = NeonCyan) }
+                        if (s.combinedOffered) {
+                            TextButton(onClick = vm::showCombinedQr) { Text("Back to a single code", color = NeonCyan) }
+                        }
                     }
                 } else {
                     TextButton(onClick = vm::showSplitQr) { Text("Code won't scan?", color = NeonCyan) }
