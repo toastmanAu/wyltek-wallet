@@ -262,6 +262,7 @@ private fun DetailsStep(s: OnboardingUiState, onEdit: (String, String, String) -
 
 @Composable
 private fun WifiStep(s: OnboardingUiState, onEdit: (String, String) -> Unit, onContinue: () -> Unit, onBack: () -> Unit) {
+    SecureWindowEffect() // the Show toggle puts the password on screen
     val context = LocalContext.current
     var showPassword by remember { mutableStateOf(false) }
     // Approval requests for refunds arrive as notifications, as on the Agent screen; continue either way.
@@ -302,6 +303,23 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * While composed: FLAG_SECURE, so screenshots and the recent-apps thumbnail cannot capture the screen (the Wi-Fi step,
+ * whose Show toggle displays the password). Cleared when it leaves unless the window already had it.
+ */
+@Composable
+private fun SecureWindowEffect() {
+    val activity = LocalContext.current.findActivity() ?: return
+    DisposableEffect(activity) {
+        val window = activity.window
+        val hadSecure = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (!hadSecure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 }
 
 /**
