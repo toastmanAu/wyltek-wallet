@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -30,13 +31,18 @@ import org.junit.Test
 
 private const val PIN = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 private const val ADDR = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4"
+private const val OTHER_ADDR = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfzyg3zyg3zyg3zyg3zyg3zyg3zyg3zygssd2hqn"
 private const val SECRET_PASS = "s3cret-shop-pass"
 private const val SECRET_TOKEN = "En0KE2JpcmQtc2VjcmV0LXRva2VuLXZhbHVl"
 
 private class MemBlobs : KeyValueBlobs {
     val map: MutableMap<String, String> = mutableMapOf()
+    var failStoreOf: String? = null
     override fun load(key: String): String? = map[key]
-    override fun store(key: String, value: String) { map[key] = value }
+    override fun store(key: String, value: String) {
+        if (key == failStoreOf) throw IllegalStateException("keystore unavailable")
+        map[key] = value
+    }
     override fun delete(key: String) { map.remove(key) }
 }
 
@@ -52,7 +58,14 @@ private class FakePorts : OnboardingPorts {
     override suspend fun ensureGatewayRunning(): Boolean { gatewayStarts++; return gatewayOk }
     override suspend fun deviceId(): String = "dev-123"
     override suspend fun tlsPinHex(): String = PIN
-    override suspend fun mint(spec: TokenSpec): MintedToken { minted.add(spec); return MintedToken(SECRET_TOKEN, tokenId) }
+    var mintGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var duringMint: (suspend () -> Unit)? = null
+    override suspend fun mint(spec: TokenSpec): MintedToken {
+        minted.add(spec)
+        duringMint?.invoke()
+        mintGate?.await()
+        return MintedToken(SECRET_TOKEN, tokenId)
+    }
     override suspend fun mainnetTip(): Long? { tipReads++; return tip }
 }
 
@@ -82,13 +95,16 @@ class OnboardingViewModelTest {
     private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", ADDR)
 
     // A sibling scope on the test scheduler: advanceUntilIdle skips backgroundScope work, so it is not used here.
-    private fun TestScope.vm() = OnboardingViewModel(store, ports, flags, scope = TestScope(StandardTestDispatcher(testScheduler)))
+    private fun TestScope.vm(): OnboardingViewModel {
+        val d = StandardTestDispatcher(testScheduler)
+        return OnboardingViewModel(store, ports, flags, scope = TestScope(d), io = d)
+    }
 
     /** A pre-existing eligible wallet with saved details, driven to the Wi-Fi step from Settings. */
     private fun TestScope.atWifiWithExistingWallet(): OnboardingViewModel {
         store.saveProfile(profile)
         val v = vm()
-        v.start(WizardEntry.SETTINGS, merchantAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.WIFI, v.state.value.step)
         return v
     }
@@ -96,7 +112,7 @@ class OnboardingViewModelTest {
     /** A wallet created in this run: auto-start, create, verify, account appears, details saved. */
     private fun TestScope.atWifiWithNewWallet(): OnboardingViewModel {
         val v = vm()
-        v.start(WizardEntry.AUTO, null, accountCount = 0, merchantPhrasePending = false)
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
         v.beginSetup()
         assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
         v.showVerify()
@@ -203,8 +219,8 @@ class OnboardingViewModelTest {
         val v = atWifiWithNewWallet()
         pair(v)
         val qr = v.state.value.qr!!
-        assertTrue(qr.combined.endsWith(""","start_block":"18500000"}"""))
-        assertTrue(qr.pairingOnly.endsWith(""","start_block":"18500000"}"""))
+        assertTrue(qr.combined.endsWith(""","start_block":"18499900"}"""))
+        assertTrue(qr.pairingOnly.endsWith(""","start_block":"18499900"}"""))
     }
 
     @Test fun startBlockAbsentForAPreExistingWallet() = runTest {
@@ -225,7 +241,7 @@ class OnboardingViewModelTest {
 
     @Test fun walletThatExistedBeforeVerifyIsNotCreatedInThisRun() = runTest {
         val v = vm()
-        v.start(WizardEntry.SETTINGS, testnetAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, testnetAccount(), listOf(testnetAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
         v.showVerify()
         v.phraseVerified(existingAccountIds = setOf("acct-t", "acct-m"))
@@ -293,7 +309,7 @@ class OnboardingViewModelTest {
 
     @Test fun detailsWithAnInvalidCharacterDoNotSave() = runTest {
         val v = vm()
-        v.start(WizardEntry.SETTINGS, merchantAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.DETAILS, v.state.value.step)
         v.editDetails("Njeri", "Café Njeri", "Nairobi")
         v.saveDetails()
@@ -304,7 +320,7 @@ class OnboardingViewModelTest {
 
     @Test fun validDetailsSaveTrimmedWithTheEligibleAddress() = runTest {
         val v = vm()
-        v.start(WizardEntry.SETTINGS, merchantAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         v.editDetails("  Njeri ", "Mama Njeri's Shop", "Nairobi ")
         v.saveDetails()
         assertEquals(WizardStep.WIFI, v.state.value.step)
@@ -316,7 +332,7 @@ class OnboardingViewModelTest {
         assertTrue(com.wyltek.wallet.feedback.profileValid(store.profile()!!)) // valid, just not this wallet's
         store.saveLink(TerminalLink("Counter", "fb", "1.0"))
         val v = vm()
-        v.start(WizardEntry.SETTINGS, merchantAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.DETAILS, v.state.value.step)
         assertEquals("Mama Njeri's Shop", v.state.value.details.businessName) // prefilled
         assertEquals(ADDR, v.state.value.address)
@@ -334,7 +350,7 @@ class OnboardingViewModelTest {
 
     @Test fun autoEntryStartsAtWelcomeAndJustTheWalletPersistsDismissal() = runTest {
         val v = vm()
-        v.start(WizardEntry.AUTO, null, accountCount = 0, merchantPhrasePending = false)
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
         assertEquals(WizardStep.WELCOME, v.state.value.step)
         v.justTheWallet()
         assertTrue(flags.dismissedFlag)
@@ -344,13 +360,13 @@ class OnboardingViewModelTest {
         store.saveProfile(profile)
         store.saveLink(TerminalLink("Counter", "fb", "1.0"))
         val v = vm()
-        v.start(WizardEntry.SETTINGS, merchantAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.WIFI, v.state.value.step)
     }
 
     @Test fun ineligibleActiveAccountExplainsAndOffersCreation() = runTest {
         val v = vm()
-        v.start(WizardEntry.SETTINGS, testnetAccount(), accountCount = 1, merchantPhrasePending = false)
+        v.start(WizardEntry.SETTINGS, testnetAccount(), listOf(testnetAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
         assertNotNull(v.state.value.accountNote)
         assertNull(v.state.value.address)
@@ -358,13 +374,13 @@ class OnboardingViewModelTest {
 
     @Test fun pendingMerchantPhraseResumesAtVerify() = runTest {
         val v = vm()
-        v.start(WizardEntry.SETTINGS, null, accountCount = 0, merchantPhrasePending = true)
+        v.start(WizardEntry.SETTINGS, null, emptyList(), merchantPhrasePending = true)
         assertEquals(WizardStep.VERIFY_PHRASE, v.state.value.step)
     }
 
     @Test fun failedCreationReturnsToCreate() = runTest {
         val v = vm()
-        v.start(WizardEntry.AUTO, null, accountCount = 0, merchantPhrasePending = false)
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
         v.beginSetup()
         v.showVerify()
         v.phraseVerified(emptySet())
@@ -384,7 +400,7 @@ class OnboardingViewModelTest {
 
     @Test fun startIsIdempotent() = runTest {
         val v = atWifiWithExistingWallet()
-        v.start(WizardEntry.AUTO, null, accountCount = 0, merchantPhrasePending = false)
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
         assertEquals(WizardStep.WIFI, v.state.value.step)
     }
 
@@ -425,5 +441,193 @@ class OnboardingViewModelTest {
         assertNull(mainnetTipFrom(testnet, mainnet, 22_000_000L))
         assertNull(mainnetTipFrom(mainnet, mainnet, null))
         assertNull(mainnetTipFrom(null, null, 1L))
+    }
+
+    // ── Fix round 1 ──────────────────────────────────────────────────────────
+
+    private val personal = merchantAccount(id = "acct-p", address = OTHER_ADDR).copy(name = "Personal")
+
+    @Test fun startHeightComesFromCreationTimeWithAMargin() = runTest {
+        ports.tip = 1_000L
+        val v = atWifiWithNewWallet()
+        advanceUntilIdle() // creation-time read happens now
+        ports.tip = 5_000L
+        pair(v)
+        assertTrue(v.state.value.qr!!.combined.endsWith(""","start_block":"900"}"""))
+        assertEquals(1, ports.tipReads)
+    }
+
+    @Test fun pairTimeFallbackAppliesTheSameMargin() = runTest {
+        ports.tip = null
+        val v = atWifiWithNewWallet()
+        advanceUntilIdle()
+        ports.tip = 5_000L
+        pair(v)
+        assertTrue(v.state.value.qr!!.combined.endsWith(""","start_block":"4900"}"""))
+        assertEquals(2, ports.tipReads)
+    }
+
+    @Test fun marginClampsAtZero() {
+        assertEquals(0L, startBlockFromTip(50L))
+        assertEquals(0L, startBlockFromTip(100L))
+        assertEquals(1L, startBlockFromTip(101L))
+        assertNull(startBlockFromTip(null))
+        assertNull(startBlockFromTip(-1L))
+    }
+
+    @Test fun savedProfileAccountWinsOverAPersonalActiveAccountListedFirst() = runTest {
+        store.saveProfile(profile)
+        store.saveLink(TerminalLink("Counter", "fb", "1.0"))
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, personal, listOf(personal, merchantAccount()), merchantPhrasePending = false)
+        assertEquals(ADDR, v.state.value.address)
+        assertEquals(WizardStep.WIFI, v.state.value.step)
+        assertNull(v.state.value.addressChangeNote)
+    }
+
+    @Test fun withoutAMatchingProfileTheEligibleActiveAccountIsUsedAndTheChangeIsFlagged() = runTest {
+        store.saveProfile(profile) // saved for ADDR, but that account is gone
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, personal, listOf(personal), merchantPhrasePending = false)
+        assertEquals(OTHER_ADDR, v.state.value.address)
+        assertEquals(WizardStep.DETAILS, v.state.value.step)
+        assertEquals("This will change the address your terminal receives payments to.", v.state.value.addressChangeNote)
+    }
+
+    @Test fun noSavedProfileUsesTheEligibleActiveAccountWithoutANote() = runTest {
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, personal, listOf(merchantAccount(), personal), merchantPhrasePending = false)
+        assertEquals(OTHER_ADDR, v.state.value.address)
+        assertNull(v.state.value.addressChangeNote)
+    }
+
+    @Test fun ineligibleActiveAndNoMatchingProfileCreatesAWallet() = runTest {
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, testnetAccount(), listOf(testnetAccount(), merchantAccount()), merchantPhrasePending = false)
+        assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
+        assertNull(v.state.value.address)
+    }
+
+    @Test fun newWalletReplacingASavedProfileIsFlagged() = runTest {
+        store.saveProfile(profile.copy(ckb_address = OTHER_ADDR))
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, testnetAccount(), listOf(testnetAccount()), merchantPhrasePending = false)
+        v.showVerify()
+        v.phraseVerified(setOf("acct-t"))
+        v.onWalletState(listOf(testnetAccount(), merchantAccount()), creating = false, error = null)
+        assertEquals(WizardStep.DETAILS, v.state.value.step)
+        assertNotNull(v.state.value.addressChangeNote)
+    }
+
+    @Test fun aHelloDuringTheMintWindowIsNotTheNewTerminal() = runTest {
+        val v = atWifiWithExistingWallet()
+        ports.duringMint = { ports.flow.emit(TerminalLink("Old till", "fb", "0.9")) }
+        pair(v)
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+        assertNotNull(v.state.value.qr)
+    }
+
+    @Test fun backDuringTheMintKeepsTheTokenSoReEntryDoesNotMintAgain() = runTest {
+        val v = atWifiWithExistingWallet()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ports.mintGate = gate
+        pair(v)
+        assertEquals(1, ports.minted.size)
+        v.back()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        ports.mintGate = null
+        pair(v)
+        assertEquals(1, ports.minted.size)
+        assertNotNull(v.state.value.qr)
+    }
+
+    @Test fun mintRunsOnTheInjectedWorkerDispatcher() = runTest {
+        val worker = StandardTestDispatcher(testScheduler, name = "wizard-io")
+        store.saveProfile(profile)
+        val v = OnboardingViewModel(store, ports, flags, scope = TestScope(StandardTestDispatcher(testScheduler)), io = worker)
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        pair(v)
+        assertNotNull(v.state.value.qr)
+        assertEquals(1, ports.minted.size)
+    }
+
+    @Test fun creationThatNeverStartsReturnsToCreateWithAnError() = runTest {
+        val v = vm()
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
+        v.beginSetup()
+        v.showVerify()
+        v.phraseVerified(emptySet())
+        v.creationNotStarted()
+        assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
+        assertFalse(v.state.value.creating)
+        assertNotNull(v.state.value.error)
+    }
+
+    @Test fun aStalledCreationOffersAWayBackButStillAcceptsTheLateWallet() = runTest {
+        val v = vm()
+        v.start(WizardEntry.AUTO, null, emptyList(), merchantPhrasePending = false)
+        v.beginSetup()
+        v.showVerify()
+        v.phraseVerified(emptySet())
+        assertTrue(v.back()) // ignored while creating
+        assertEquals(WizardStep.VERIFY_PHRASE, v.state.value.step)
+        advanceTimeBy(CREATION_STALL_MS + 1)
+        assertTrue(v.state.value.creationStalled)
+        assertNotNull(v.state.value.error)
+        assertTrue(v.back())
+        assertEquals(WizardStep.CREATE_WALLET, v.state.value.step)
+        v.onWalletState(listOf(merchantAccount()), creating = false, error = null)
+        assertEquals(WizardStep.DETAILS, v.state.value.step)
+    }
+
+    @Test fun failedPairingIdSaveShowsNoCode() = runTest {
+        val v = atWifiWithExistingWallet()
+        blobs.failStoreOf = "feedback.pairing_token_id"
+        pair(v)
+        assertNull(v.state.value.qr)
+        assertNotNull(v.state.value.error)
+    }
+
+    @Test fun heldTokenIsClearedOnDone() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertTrue(v.holdsPairingKey)
+        ports.flow.emit(TerminalLink("Counter 1", "fb", "1.0"))
+        advanceUntilIdle()
+        assertEquals(WizardStep.DONE, v.state.value.step)
+        assertFalse(v.holdsPairingKey)
+    }
+
+    @Test fun aSecondWizardRunSavesANewPairingId() = runTest {
+        val first = atWifiWithExistingWallet()
+        pair(first)
+        assertEquals("tid-1", store.pairingTokenId())
+        first.finish()
+        ports.tokenId = "tid-2"
+        val second = vm()
+        second.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        pair(second)
+        assertEquals(2, ports.minted.size)
+        assertEquals("tid-2", store.pairingTokenId())
+    }
+
+    @Test fun mintedTokenToStringIsRedacted() {
+        assertFalse(MintedToken(SECRET_TOKEN, "tid").toString().contains(SECRET_TOKEN))
+    }
+
+    @Test fun reEnteringWhileTheCancelledMintIsStillRunningWaitsForItInsteadOfMintingAgain() = runTest {
+        val v = atWifiWithExistingWallet()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ports.mintGate = gate
+        pair(v)
+        v.back()
+        v.editWifi("Shop WiFi", SECRET_PASS)
+        v.submitWifi() // the first mint is still waiting on the gate
+        advanceUntilIdle()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, ports.minted.size)
+        assertNotNull(v.state.value.qr)
     }
 }

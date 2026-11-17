@@ -30,7 +30,21 @@ import com.wyltek.wallet.core.skin.SkinManager
 import com.wyltek.wallet.core.watchonly.WatchOnlyManager
 import java.util.UUID
 
-class WalletRepository(context: Context) {
+/**
+ * The networks whose node a repository registers. A [pinned] repository registers only its own network, so
+ * ChainManager.failover() can never move it onto another chain.
+ */
+internal fun repositoryProviderNetworks(pinned: NetworkType?): List<NetworkType> =
+    if (pinned != null) listOf(pinned) else listOf(NetworkType.TESTNET, NetworkType.MAINNET)
+
+/** The network whose node is active at start: the pinned one, else the app-wide saved one. */
+internal fun repositoryActiveNetwork(pinned: NetworkType?, saved: NetworkType): NetworkType = pinned ?: saved
+
+/**
+ * [pinnedNetwork] null = the app's repository, following the app-wide network. Non-null = a repository whose
+ * chain reads and broadcasts always go to that network's node (the agent gateway serves each token this way).
+ */
+class WalletRepository(context: Context, private val pinnedNetwork: NetworkType? = null) {
 
     private val appContext = context.applicationContext
     private val accountManager = AccountManager(context)
@@ -87,23 +101,19 @@ class WalletRepository(context: Context) {
     private val daoProvider = DaoProvider(chainManager)
 
     init {
-        // Register providers for all supported networks
-        val testnetProfile = RpcProfile(
-            name = NetworkConfig.forNetwork(NetworkType.TESTNET).rpcName,
-            url = NetworkConfig.forNetwork(NetworkType.TESTNET).rpcUrl,
-            isPrivate = false
-        )
-        val mainnetProfile = RpcProfile(
-            name = NetworkConfig.forNetwork(NetworkType.MAINNET).rpcName,
-            url = NetworkConfig.forNetwork(NetworkType.MAINNET).rpcUrl,
-            isPrivate = false
-        )
-        chainManager.addProvider(testnetProfile, testnetProfile.url)
-        chainManager.addProvider(mainnetProfile, mainnetProfile.url)
+        // Register providers for all supported networks (only the pinned one for a pinned repository)
+        for (network in repositoryProviderNetworks(pinnedNetwork)) {
+            val profile = RpcProfile(
+                name = NetworkConfig.forNetwork(network).rpcName,
+                url = NetworkConfig.forNetwork(network).rpcUrl,
+                isPrivate = false
+            )
+            chainManager.addProvider(profile, profile.url)
+        }
 
-        // Set active provider based on saved preference
-        val savedNetwork = networkStore.getCurrentNetwork()
-        val targetName = NetworkConfig.forNetwork(savedNetwork).rpcName
+        // Set active provider based on saved preference (a pinned repository ignores it)
+        val activeNetwork = repositoryActiveNetwork(pinnedNetwork, networkStore.getCurrentNetwork())
+        val targetName = NetworkConfig.forNetwork(activeNetwork).rpcName
         chainManager.setActiveProvider(targetName)
     }
 

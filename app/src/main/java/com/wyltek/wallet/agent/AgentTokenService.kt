@@ -8,7 +8,10 @@ import com.wyltek.wallet.core.native.mintToken
 import com.wyltek.wallet.core.native.tokenCaps
 import com.wyltek.wallet.core.native.tokenIdOf
 
-data class MintedToken(val token: String, val tokenId: String)
+data class MintedToken(val token: String, val tokenId: String) {
+    /** The token is a bearer credential: never let the default data-class toString print it. */
+    override fun toString(): String = "MintedToken(token=<redacted>, tokenId=$tokenId)"
+}
 
 /** Mints biscuit tokens via the Rust core and records them in the encrypted registry. */
 class AgentTokenService(

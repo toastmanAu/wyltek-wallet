@@ -81,7 +81,7 @@ fun OnboardingScreen(
 
     LaunchedEffect(Unit) {
         val ws = walletViewModel.uiState.value
-        vm.start(entry, ws.currentAccount, ws.accounts.size, merchantPhrasePending(ws))
+        vm.start(entry, ws.currentAccount, ws.accounts, merchantPhrasePending(ws))
     }
     LaunchedEffect(w.accounts, w.isLoading, w.error) { vm.onWalletState(w.accounts, w.isLoading, w.error) }
     // The phone's chain reads follow the app-wide network; a shop wallet is on the main network.
@@ -115,6 +115,15 @@ fun OnboardingScreen(
             }
         }
         WizardStep.VERIFY_PHRASE -> when {
+            s.creating && s.creationStalled -> Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                s.error?.let { Text(it, color = WarningOrange, textAlign = TextAlign.Center) }
+                Spacer(Modifier.height(16.dp))
+                OutlinedButton(onClick = back) { Text("Back", color = TextPrimary) }
+            }
             s.creating -> CenteredProgress("Creating your shop wallet…")
             !merchantPhrasePending(w) -> LaunchedEffect(Unit) {
                 // Never verify a phrase from another mode; no phrase at all means back to create.
@@ -124,9 +133,15 @@ fun OnboardingScreen(
             else -> MnemonicVerifyScreen(
                 viewModel = walletViewModel,
                 onVerified = {
-                    vm.phraseVerified(walletViewModel.uiState.value.accounts.map { it.id }.toSet())
-                    walletViewModel.clearError()
-                    walletViewModel.confirmWalletCreation()
+                    val ws = walletViewModel.uiState.value
+                    vm.phraseVerified(ws.accounts.map { it.id }.toSet())
+                    // confirmWalletCreation returns silently without these; then nothing is being created.
+                    if (ws.pendingMnemonic == null || ws.pendingWalletName == null || ws.pendingWalletType == null) {
+                        vm.creationNotStarted()
+                    } else {
+                        walletViewModel.clearError()
+                        walletViewModel.confirmWalletCreation()
+                    }
                 },
                 onBack = back,
             )
@@ -230,6 +245,7 @@ private fun DetailsStep(s: OnboardingUiState, onEdit: (String, String, String) -
     // No Back into wallet creation from here: the only way out is closing the wizard.
     StepScaffold(title = "Shop details", onBack = onClose) {
         Text("The terminal shows these on its screen and receipts.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        s.addressChangeNote?.let { Text(it, color = WarningOrange, style = MaterialTheme.typography.bodyMedium) }
         WizardField("Your name", d.name, s.detailsErrors[FIELD_NAME]) { onEdit(it, d.businessName, d.location) }
         WizardField("Business name", d.businessName, s.detailsErrors[FIELD_BUSINESS_NAME]) { onEdit(d.name, it, d.location) }
         WizardField("Location (town or area)", d.location, s.detailsErrors[FIELD_LOCATION]) { onEdit(d.name, d.businessName, it) }
@@ -288,26 +304,32 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** Screen on and full brightness while composed; both restored when it leaves. */
+/**
+ * While the Pair step is composed (combined code and both split codes): screen kept on, full brightness, and
+ * FLAG_SECURE so screenshots and the recent-apps thumbnail cannot capture the Wi-Fi password or pairing key.
+ * All three are restored when it leaves.
+ */
 @Composable
-private fun KeepScreenOnAndBright() {
+private fun PairWindowEffects() {
     val activity = LocalContext.current.findActivity() ?: return
     DisposableEffect(activity) {
         val window = activity.window
         val previousBrightness = window.attributes.screenBrightness
         val hadKeepOn = (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val hadSecure = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_SECURE)
         window.attributes = window.attributes.also { it.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL }
         onDispose {
             window.attributes = window.attributes.also { it.screenBrightness = previousBrightness }
             if (!hadKeepOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (!hadSecure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 }
 
 @Composable
 private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -> Unit) {
-    KeepScreenOnAndBright()
+    PairWindowEffects()
     var trouble by remember { mutableStateOf(false) }
     StepScaffold(title = "Pair the terminal", onBack = onBack) {
         val qr = s.qr

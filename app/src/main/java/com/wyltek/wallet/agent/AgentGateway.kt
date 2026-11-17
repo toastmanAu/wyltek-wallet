@@ -64,7 +64,19 @@ import java.math.BigInteger
 class AgentGateway(context: Context) : AgentDispatchPort {
     private val app = context.applicationContext
     internal val secure = AgentSecureStore(app)
+    /** Accounts, key storage and prepaid. Its node follows the app-wide network, so token requests never use it for chain access. */
     private val repository = WalletRepository(app)
+
+    /**
+     * One repository per network, pinned to that network's node. Every request a token makes is served on
+     * the network of the account the token is bound to, never the app-wide one (pilot stage 3, A6 fix C1).
+     */
+    private val networkRepositories = java.util.concurrent.ConcurrentHashMap<NetworkType, WalletRepository>()
+    private fun repositoryFor(network: NetworkType): WalletRepository =
+        networkRepositories.computeIfAbsent(network) { WalletRepository(app, pinnedNetwork = it) }
+
+    private fun accountByAddress(addr: String): WalletAccount? =
+        repository.getAllAccounts().firstOrNull { a -> a.addresses.any { it.bech32m == addr } }
     internal val keyStore = AgentKeyStore(secure, repository.getStrongBoxManager())
     private val db = AgentDatabaseFactory.open(app, secure.sqlcipherPassphrase())
     private val ledger = AgentLedger(db)
@@ -84,29 +96,37 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         tokenService = tokenService,
         pendingStore = pendingStore,
         resolveAccount = { addr ->
-            repository.getAllAccounts().firstOrNull { a -> a.addresses.any { it.bech32m == addr } }
+            accountByAddress(addr)
         },
         sendCkb = { acct, to, amount ->
             // Source = the token's bound account address (its first address). Hybrid multi-address
             // source selection is a B2 refinement.
-            repository.sendCkb(acct, to, amount.toULong(), fromCkbAddress = acct.addresses.firstOrNull())
+            repositoryFor(acct.network).sendCkb(acct, to, amount.toULong(), fromCkbAddress = acct.addresses.firstOrNull())
         },
         sendToken = { acct, assetId, to, amount ->
             val ts = parseTypeScript(assetId)
-            if (ts == null) WalletResult.Error("bad asset id: $assetId") else repository.sendToken(acct, ts, to, BigInteger.valueOf(amount))
+            if (ts == null) WalletResult.Error("bad asset id: $assetId") else repositoryFor(acct.network).sendToken(acct, ts, to, BigInteger.valueOf(amount))
         },
         daoDeposit = { acct, amount ->
-            repository.depositDao(acct, amount.toULong())
+            repositoryFor(acct.network).depositDao(acct, amount.toULong())
         },
         daoWithdraw = { acct, daoRef ->
             val deposit = resolveDeposit(acct, daoRef)
-            if (deposit == null) WalletResult.Error("deposit not found: $daoRef") else repository.withdrawDaoPhase1(acct, deposit)
+            if (deposit == null) WalletResult.Error("deposit not found: $daoRef") else repositoryFor(acct.network).withdrawDaoPhase1(acct, deposit)
         },
         daoClaim = { acct, daoRef ->
             val deposit = resolveDeposit(acct, daoRef)
-            if (deposit == null) WalletResult.Error("deposit not found: $daoRef") else repository.claimDao(acct, deposit)
+            if (deposit == null) WalletResult.Error("deposit not found: $daoRef") else repositoryFor(acct.network).claimDao(acct, deposit)
         },
-        messaging = CempMessagingSender(repository)
+        messaging = object : MessagingSender {
+            override suspend fun send(account: WalletAccount, to: String, amount: Long, action: String?): WalletResult<String> =
+                CempMessagingSender(repositoryFor(account.network)).send(account, to, amount, action)
+        }
+    )
+
+    private val proxyRouter = TokenNetworkRouter(
+        boundAccount = { token -> db.agentDao().tokenByString(token)?.takeIf { !it.revoked }?.let { accountByAddress(it.account) } },
+        nodeFor = { network -> repositoryFor(network) },
     )
 
     // ── AgentDispatchPort ──────────────────────────────────────────────────────
@@ -244,7 +264,9 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         val entry = db.agentDao().tokenByString(token)
         if (entry == null || entry.revoked) return ChainProxyResult.BadToken
         if (method != "get_cells_capacity" && method != "get_transactions") return ChainProxyResult.BadMethod
-        val nodeUrl = repository.activeNodeUrl() ?: return ChainProxyResult.Upstream("no active node")
+        // The node of the token's bound account's network; a token whose account is gone is refused.
+        val bound = proxyRouter.forToken(token) ?: return ChainProxyResult.BadToken
+        val nodeUrl = bound.activeNodeUrl() ?: return ChainProxyResult.Upstream("no active node")
         return withContext(Dispatchers.IO) {
             try {
                 OkHttpClient().newCall(
@@ -437,7 +459,7 @@ class AgentGateway(context: Context) : AgentDispatchPort {
      */
     private suspend fun resolveDeposit(acct: WalletAccount, daoRef: String): DaoDeposit? {
         val lock = acct.addresses.firstOrNull()?.lockScript ?: return null
-        val scan = repository.scanDaoDeposits(lock, acct.network)
+        val scan = repositoryFor(acct.network).scanDaoDeposits(lock, acct.network)
         val list = (scan as? WalletResult.Success)?.data ?: return null
         return list.firstOrNull { matchesOutpoint(it, daoRef) }
     }

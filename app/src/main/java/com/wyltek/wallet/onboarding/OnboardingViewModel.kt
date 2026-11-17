@@ -23,7 +23,11 @@ import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
 import com.wyltek.wallet.feedback.profileValid
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,6 +93,10 @@ data class OnboardingUiState(
     val busy: Boolean = false,
     /** A verified phrase is being turned into a wallet. */
     val creating: Boolean = false,
+    /** Creation has taken longer than [CREATION_STALL_MS]: show an error and allow Back (a late wallet is still accepted). */
+    val creationStalled: Boolean = false,
+    /** Shown on Details when the chosen wallet's address differs from the address the terminal was given before. */
+    val addressChangeNote: String? = null,
     val error: String? = null,
     val terminalLabel: String? = null,
     val terminalFw: String? = null,
@@ -148,6 +156,28 @@ fun mainnetTipFrom(activeNodeBefore: String?, activeNodeAfter: String?, tip: Lon
     return tip?.takeIf { activeNodeBefore == mainnet && activeNodeAfter == mainnet && it >= 0 }
 }
 
+/** Blocks subtracted from the tip so a payment made just before the height was read is still scanned. */
+const val START_BLOCK_MARGIN: Long = 100L
+
+/** How long a wallet creation may run before the wizard offers a way back. */
+const val CREATION_STALL_MS: Long = 30_000L
+
+const val ADDRESS_CHANGE_NOTE: String = "This will change the address your terminal receives payments to."
+
+/** start_block for a guarded mainnet [tip]: [START_BLOCK_MARGIN] blocks earlier, never below 0; null without a tip. */
+fun startBlockFromTip(tip: Long?): Long? = tip?.takeIf { it >= 0 }?.let { (it - START_BLOCK_MARGIN).coerceAtLeast(0L) }
+
+/**
+ * The shop wallet: the eligible account the saved profile points at (the live terminal's receiving address);
+ * otherwise the active account if it is eligible; otherwise none, and the wizard creates one.
+ */
+fun chooseMerchantAccount(accounts: List<WalletAccount>, active: WalletAccount?, savedAddress: String?): WalletAccount? =
+    savedAddress?.let { saved -> accounts.firstOrNull { merchantEligible(it) && it.addresses.first().bech32m == saved } }
+        ?: active?.takeIf(::merchantEligible)
+
+private fun addressChangeNote(savedAddress: String?, chosenAddress: String?): String? =
+    if (savedAddress != null && chosenAddress != null && savedAddress != chosenAddress) ADDRESS_CHANGE_NOTE else null
+
 /** "ckb1qzda0cr" -> "ckb1 qzda 0cr": easier to compare by eye with the terminal's screen. */
 fun groupsOfFour(s: String): String = s.chunked(4).joinToString(" ")
 
@@ -171,6 +201,8 @@ class OnboardingViewModel(
     private val ports: OnboardingPorts,
     private val flags: WizardFlags,
     scope: CoroutineScope? = null,
+    /** Where minting and the encrypted store run, off the main thread. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val runScope: CoroutineScope by lazy { scope ?: viewModelScope }
 
@@ -185,6 +217,9 @@ class OnboardingViewModel(
     private var awaitingCreation = false
     private var accountsBeforeCreation: Set<String> = emptySet()
     private var startBlock: Long? = null
+    /** The guarded tip read when the wallet was created, with the margin applied (I2). */
+    private var creationStartBlock: Deferred<Long?>? = null
+    private var stallJob: Job? = null
 
     private var minted: MintedToken? = null
     private var helloBaselineTaken = false
@@ -194,16 +229,16 @@ class OnboardingViewModel(
     private var helloJob: Job? = null
 
     /** Called once per wizard; later calls are ignored. */
-    fun start(entry: WizardEntry, activeAccount: WalletAccount?, accountCount: Int, merchantPhrasePending: Boolean) {
+    fun start(entry: WizardEntry, activeAccount: WalletAccount?, accounts: List<WalletAccount>, merchantPhrasePending: Boolean) {
         if (startedOnce) return
         startedOnce = true
-        eligible = activeAccount?.takeIf(::merchantEligible)
-        val address = eligible?.addresses?.first()?.bech32m
         val saved = store.profile()
+        eligible = chooseMerchantAccount(accounts, activeAccount, saved?.ckb_address)
+        val address = eligible?.addresses?.first()?.bech32m
         val step = resumeStep(
             WizardInputs(
                 hasEligibleAccount = eligible != null,
-                hasOtherAccounts = accountCount > 0,
+                hasOtherAccounts = accounts.isNotEmpty(),
                 pendingMnemonic = merchantPhrasePending,
                 // Details saved for another wallet would send the terminal the wrong receiving address.
                 profile = saved?.takeIf { it.ckb_address == address },
@@ -222,6 +257,7 @@ class OnboardingViewModel(
             entry = entry,
             accountNote = note,
             address = address,
+            addressChangeNote = addressChangeNote(saved?.ckb_address, address),
             details = saved?.let { DetailsForm(it.name, it.business_name, it.location) } ?: DetailsForm(),
         )
     }
@@ -241,7 +277,28 @@ class OnboardingViewModel(
         if (_state.value.step != WizardStep.VERIFY_PHRASE) return
         awaitingCreation = true
         accountsBeforeCreation = existingAccountIds
-        _state.update { it.copy(creating = true, error = null) }
+        _state.update { it.copy(creating = true, creationStalled = false, error = null) }
+        stallJob?.cancel()
+        stallJob = runScope.launch {
+            delay(CREATION_STALL_MS)
+            if (awaitingCreation) {
+                _state.update {
+                    it.copy(creationStalled = true,
+                        error = "Creating the wallet is taking longer than expected. You can go back and try again.")
+                }
+            }
+        }
+    }
+
+    /** The wallet refused to start creating (its pending phrase was gone): nothing is being created. */
+    fun creationNotStarted() {
+        if (!awaitingCreation) return
+        awaitingCreation = false
+        stallJob?.cancel()
+        _state.update {
+            it.copy(step = WizardStep.CREATE_WALLET, creating = false, creationStalled = false,
+                error = "The wallet could not be created. Tap Create Wallet to start again.")
+        }
     }
 
     /** Fed from the wallet's state; resolves a creation started by [phraseVerified]. */
@@ -250,6 +307,7 @@ class OnboardingViewModel(
         val fresh = accounts.firstOrNull { it.id !in accountsBeforeCreation }
         if (fresh != null) {
             awaitingCreation = false
+            stallJob?.cancel()
             if (!merchantEligible(fresh)) {
                 _state.update {
                     it.copy(step = WizardStep.CREATE_WALLET, creating = false,
@@ -259,16 +317,20 @@ class OnboardingViewModel(
             }
             eligible = fresh
             createdInRun = true
+            // Read the height now, not at Pair: a payment made in between must still be scanned (I2).
+            creationStartBlock = runScope.async { startBlockFromTip(guarded { ports.mainnetTip() }) }
+            val address = fresh.addresses.first().bech32m
             _state.update {
-                it.copy(step = WizardStep.DETAILS, creating = false, accountNote = null,
-                    address = fresh.addresses.first().bech32m, error = null)
+                it.copy(step = WizardStep.DETAILS, creating = false, creationStalled = false, accountNote = null,
+                    address = address, addressChangeNote = addressChangeNote(store.profile()?.ckb_address, address), error = null)
             }
             return
         }
         if (!creating && error != null) {
             // The create screen shows the wallet's own error message.
             awaitingCreation = false
-            _state.update { it.copy(step = WizardStep.CREATE_WALLET, creating = false) }
+            stallJob?.cancel()
+            _state.update { it.copy(step = WizardStep.CREATE_WALLET, creating = false, creationStalled = false) }
         }
     }
 
@@ -333,7 +395,14 @@ class OnboardingViewModel(
         return when (s.step) {
             WizardStep.WELCOME, WizardStep.DETAILS, WizardStep.DONE -> false
             WizardStep.CREATE_WALLET -> if (s.entry == WizardEntry.AUTO) { setStep(s.step, WizardStep.WELCOME); true } else false
-            WizardStep.VERIFY_PHRASE -> { if (!awaitingCreation) setStep(s.step, WizardStep.CREATE_WALLET); true }
+            WizardStep.VERIFY_PHRASE -> {
+                when {
+                    !awaitingCreation -> setStep(s.step, WizardStep.CREATE_WALLET)
+                    // Still listening: a wallet that appears later moves the wizard on to Details.
+                    s.creationStalled -> _state.update { it.copy(step = WizardStep.CREATE_WALLET, creating = false) }
+                }
+                true
+            }
             WizardStep.WIFI -> { setStep(s.step, WizardStep.DETAILS); true }
             WizardStep.PAIR -> {
                 pairJob?.cancel()
@@ -348,6 +417,9 @@ class OnboardingViewModel(
 
     /** The wizard is closing: drop the pairing key, the codes and the Wi-Fi details. */
     fun finish() = clearSecrets()
+
+    /** For tests: whether the pairing key is still held in memory. */
+    internal val holdsPairingKey: Boolean get() = minted != null
 
     override fun onCleared() {
         clearSecrets()
@@ -368,7 +440,13 @@ class OnboardingViewModel(
     private fun enterPair() {
         if (pairJob?.isActive == true) return
         _state.update { it.copy(step = WizardStep.PAIR, busy = true, error = null, qr = null, splitQr = false, splitPage = 0) }
-        pairJob = runScope.launch { preparePair() }
+        // A cancelled earlier attempt may still be finishing its (non-cancellable) mint: wait for it, so the
+        // key it registers is the one reused here rather than a second mint.
+        val previous = pairJob
+        pairJob = runScope.launch {
+            previous?.join()
+            preparePair()
+        }
     }
 
     private fun failPair(message: String) {
@@ -378,7 +456,7 @@ class OnboardingViewModel(
     private suspend fun preparePair() {
         val account = eligible ?: return failPair("No shop wallet is selected.")
         val address = account.addresses.first().bech32m
-        val profile = store.profile()
+        val profile = withContext(io) { store.profile() }
         if (profile == null || !profileValid(profile) || profile.ckb_address != address) {
             _state.update { it.copy(step = WizardStep.DETAILS, busy = false, error = "Check your shop details, then continue.") }
             return
@@ -388,30 +466,34 @@ class OnboardingViewModel(
             _state.update { it.copy(step = WizardStep.WIFI, busy = false) }
             return
         }
-        if (!helloBaselineTaken) {
-            helloBaseline = ports.hellos.replayCache.lastOrNull()
-            helloBaselineTaken = true
-        }
         if (guarded { ports.ensureGatewayRunning() } != true) {
             return failPair("The phone's terminal service could not start. Connect this phone to the shop Wi-Fi, then try again.")
         }
         val token = minted ?: run {
-            val m = guarded { ports.mint(wizardTokenSpec(address)) }
-                ?: return failPair("The terminal's pairing key could not be created. Try again.")
+            // Not cancellable: a Back during the mint must not leave a registered token we no longer hold (M3).
+            val m = withContext(NonCancellable + io) {
+                guarded { ports.mint(wizardTokenSpec(address)) }?.also { if (it.tokenId.isNotBlank()) minted = it }
+            } ?: return failPair("The terminal's pairing key could not be created. Try again.")
             if (m.tokenId.isBlank()) return failPair("The pairing key came back without an ID, so it cannot be used. Try again.")
-            minted = m
             m
         }
         // The terminal routes answer only the token whose id is saved here; this replaces any earlier pairing.
-        try {
-            store.savePairingTokenId(token.tokenId)
-        } catch (e: Exception) {
-            return failPair("The pairing key could not be saved on this phone. Try again.")
+        val saved = withContext(io) {
+            try { store.savePairingTokenId(token.tokenId); true } catch (e: Exception) { false }
+        }
+        if (!saved) return failPair("The pairing key could not be saved on this phone. Try again.")
+        // Taken only now: a hello the old terminal sends during the mint window is not this terminal (M1).
+        if (!helloBaselineTaken) {
+            helloBaseline = ports.hellos.replayCache.lastOrNull()
+            helloBaselineTaken = true
         }
         val deviceId = guarded { ports.deviceId() } ?: return failPair("This phone's device ID could not be read. Try again.")
         val pin = guarded { ports.tlsPinHex() }
             ?: return failPair("This phone's secure-link key is unavailable. Restart the app and try again.")
-        if (createdInRun && startBlock == null) startBlock = guarded { ports.mainnetTip() }?.takeIf { it >= 0 }
+        if (createdInRun && startBlock == null) {
+            // Prefer the height read at creation; read now (same guard, same margin) only if that is missing.
+            startBlock = guarded { creationStartBlock?.await() } ?: startBlockFromTip(guarded { ports.mainnetTip() })
+        }
         val qr = try {
             val combined = buildProvisioningBundle(deviceId, token.token, pin, wifi = wifi, startBlock = startBlock)
             val pairingOnly = buildProvisioningBundle(deviceId, token.token, pin, startBlock = startBlock)
