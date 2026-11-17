@@ -24,6 +24,14 @@ fun WalletCreateScreen(
     var selectedType by remember { mutableIntStateOf(0) }
     val types = listOf("Classic CKB", "Post-Quantum CKB", "Hybrid")
     val uiState by viewModel.uiState.collectAsState()
+    // A pending phrase from the other mode is never rendered or verifiable, not even for one frame.
+    val belongs = pendingBelongsToMode(
+        uiState.pendingMnemonic != null,
+        uiState.pendingWalletNetwork,
+        uiState.pendingWalletType,
+        merchantMode
+    )
+    val pendingMnemonic = uiState.pendingMnemonic.takeIf { belongs }
 
     LaunchedEffect(Unit) {
         viewModel.clearStaleCreationState()
@@ -115,7 +123,7 @@ fun WalletCreateScreen(
                 }
             }
 
-            uiState.pendingMnemonic?.let { mnemonic ->
+            pendingMnemonic?.let { mnemonic ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = WarningOrange.copy(alpha = 0.1f))
@@ -178,7 +186,7 @@ fun WalletCreateScreen(
                         Text("Done", color = DarkBackground)
                     }
                 }
-                uiState.pendingMnemonic != null -> {
+                pendingMnemonic != null -> {
                     Button(
                         onClick = { onVerify() },
                         modifier = Modifier.fillMaxWidth(),
