@@ -1,0 +1,62 @@
+package com.wyltek.wallet.onboarding
+
+import com.wyltek.wallet.feedback.MerchantProfile
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class OnboardingStateTest {
+    private val addr = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4"
+    private val valid = MerchantProfile("Jane", "Jane Cafe", "Nairobi", addr)
+    private val invalid = valid.copy(name = "")
+
+    private fun inputs(
+        eligible: Boolean = true,
+        other: Boolean = false,
+        pending: Boolean = false,
+        profile: MerchantProfile? = valid,
+        paired: Boolean = true,
+    ) = WizardInputs(eligible, other, pending, profile, paired)
+
+    @Test fun pendingMnemonicResumesVerify() =
+        assertEquals(WizardStep.VERIFY_PHRASE, resumeStep(inputs(pending = true, eligible = false, profile = null, paired = false)))
+
+    @Test fun noEligibleAccountCreatesWallet() =
+        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false)))
+
+    @Test fun nullProfileGoesToDetails() =
+        assertEquals(WizardStep.DETAILS, resumeStep(inputs(profile = null)))
+
+    @Test fun invalidProfileGoesToDetails() =
+        assertEquals(WizardStep.DETAILS, resumeStep(inputs(profile = invalid)))
+
+    @Test fun notPairedGoesToWifi() =
+        assertEquals(WizardStep.WIFI, resumeStep(inputs(paired = false)))
+
+    @Test fun everythingDoneIsDone() =
+        assertEquals(WizardStep.DONE, resumeStep(inputs()))
+
+    @Test fun pendingBeatsEligibleAccountAndProfile() =
+        assertEquals(WizardStep.VERIFY_PHRASE, resumeStep(inputs(pending = true)))
+
+    @Test fun noEligibleBeatsValidProfile() =
+        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false, profile = valid, paired = true)))
+
+    @Test fun noProfileBeatsNotPaired() =
+        assertEquals(WizardStep.DETAILS, resumeStep(inputs(profile = null, paired = false)))
+
+    @Test fun otherAccountsDoNotChangeStep() {
+        for (eligible in listOf(true, false)) for (profile in listOf(null, invalid, valid)) for (paired in listOf(true, false)) for (pending in listOf(true, false)) {
+            assertEquals(
+                resumeStep(inputs(eligible, false, pending, profile, paired)),
+                resumeStep(inputs(eligible, true, pending, profile, paired)),
+            )
+        }
+        assertEquals(WizardStep.CREATE_WALLET, resumeStep(inputs(eligible = false, other = true)))
+    }
+
+    @Test fun autoStartOnlyForZeroAccountsNotDismissed() {
+        assertEquals(true, shouldAutoStart(0, false))
+        assertEquals(false, shouldAutoStart(0, true))
+        assertEquals(false, shouldAutoStart(1, false))
+    }
+}
