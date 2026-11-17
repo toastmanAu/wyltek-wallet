@@ -24,6 +24,7 @@ fun SettingsScreen(
     onAgent: () -> Unit = {},
     onPrepaid: () -> Unit = {},
     onFeedback: () -> Unit = {},
+    onSetupTerminal: () -> Unit = {},
     viewModel: WalletViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -138,6 +139,12 @@ fun SettingsScreen(
             }
 
             SettingsSection(title = "Blackbox pilot") {
+                SettingsItem(
+                    icon = Icons.Default.PointOfSale,
+                    title = "Set up terminal",
+                    subtitle = "Pair a Blackbox terminal, or change its Wi-Fi and shop details",
+                    onClick = onSetupTerminal
+                )
                 SettingsItem(
                     icon = Icons.Default.Feedback,
                     title = "Pilot feedback",

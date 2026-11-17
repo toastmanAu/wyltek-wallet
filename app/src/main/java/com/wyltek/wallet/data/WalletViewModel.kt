@@ -198,6 +198,16 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * The main-network tip for the setup wizard's start_block, or null when it cannot be read from the
+     * main-network node (the active node can be the testnet one, and a failover can switch it mid-read).
+     */
+    suspend fun readMainnetTip(): Long? {
+        val before = repository.getActiveRpcName()
+        val tip = (repository.getTipHeader() as? WalletResult.Success)?.data?.number?.toLong()
+        return com.wyltek.wallet.onboarding.mainnetTipFrom(before, repository.getActiveRpcName(), tip)
+    }
+
     fun syncTipHeader() {
         viewModelScope.launch {
             if (!repository.isNetworkAvailable()) {

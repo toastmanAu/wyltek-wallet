@@ -1,0 +1,391 @@
+package com.wyltek.wallet.ui.screens
+
+import android.Manifest
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.wyltek.wallet.core.model.NetworkType
+import com.wyltek.wallet.data.WalletUiState
+import com.wyltek.wallet.data.WalletViewModel
+import com.wyltek.wallet.feedback.FeedbackStore
+import com.wyltek.wallet.feedback.SecureKeyValueBlobs
+import com.wyltek.wallet.onboarding.AppOnboardingPorts
+import com.wyltek.wallet.onboarding.FIELD_BUSINESS_NAME
+import com.wyltek.wallet.onboarding.FIELD_LOCATION
+import com.wyltek.wallet.onboarding.FIELD_NAME
+import com.wyltek.wallet.onboarding.OnboardingUiState
+import com.wyltek.wallet.onboarding.OnboardingViewModel
+import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
+import com.wyltek.wallet.onboarding.WizardEntry
+import com.wyltek.wallet.onboarding.WizardStep
+import com.wyltek.wallet.onboarding.groupsOfFour
+import com.wyltek.wallet.onboarding.pendingBelongsToMode
+import com.wyltek.wallet.ui.components.QrCodeImage
+import com.wyltek.wallet.ui.theme.*
+
+private fun merchantPhrasePending(w: WalletUiState): Boolean =
+    w.pendingMnemonic != null && pendingBelongsToMode(true, w.pendingWalletNetwork, w.pendingWalletType, merchantMode = true)
+
+/**
+ * The merchant setup wizard. A thin host: every decision is in [OnboardingViewModel]. Secrets (pairing key,
+ * Wi-Fi password, the codes) live only in that view model's memory; nothing here uses rememberSaveable.
+ */
+@Composable
+fun OnboardingScreen(
+    entry: WizardEntry,
+    walletViewModel: WalletViewModel,
+    onExit: () -> Unit,
+) {
+    val app = LocalContext.current.applicationContext as Application
+    val vm: OnboardingViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                OnboardingViewModel(
+                    store = FeedbackStore(SecureKeyValueBlobs(app)),
+                    ports = AppOnboardingPorts(app, walletViewModel::readMainnetTip),
+                    flags = SharedPrefsWizardFlags(app),
+                )
+            }
+        }
+    )
+    val s by vm.state.collectAsState()
+    val w by walletViewModel.uiState.collectAsState()
+
+    LaunchedEffect(Unit) {
+        val ws = walletViewModel.uiState.value
+        vm.start(entry, ws.currentAccount, ws.accounts.size, merchantPhrasePending(ws))
+    }
+    LaunchedEffect(w.accounts, w.isLoading, w.error) { vm.onWalletState(w.accounts, w.isLoading, w.error) }
+    // The phone's chain reads follow the app-wide network; a shop wallet is on the main network.
+    LaunchedEffect(s.address) {
+        if (s.address != null && walletViewModel.uiState.value.currentNetwork != NetworkType.MAINNET) {
+            walletViewModel.switchNetwork(NetworkType.MAINNET)
+        }
+    }
+    // Once the wallet exists, the phrase leaves memory.
+    LaunchedEffect(s.step) {
+        if (s.step == WizardStep.DETAILS && walletViewModel.uiState.value.createdMnemonic != null) {
+            walletViewModel.clearCreatedMnemonic()
+        }
+    }
+
+    val exit: () -> Unit = { vm.finish(); onExit() }
+    val back: () -> Unit = { if (!vm.back()) exit() }
+    BackHandler(onBack = back)
+
+    if (!s.started) return
+    when (s.step) {
+        WizardStep.WELCOME -> WelcomeStep(
+            onSetUp = vm::beginSetup,
+            onJustWallet = { vm.justTheWallet(); onExit() },
+        )
+        WizardStep.CREATE_WALLET -> Column(Modifier.fillMaxSize()) {
+            s.accountNote?.let { NoteCard(it, WarningOrange) }
+            s.error?.let { NoteCard(it, ErrorRed) }
+            Box(Modifier.weight(1f)) {
+                WalletCreateScreen(onBack = back, onVerify = vm::showVerify, viewModel = walletViewModel, merchantMode = true)
+            }
+        }
+        WizardStep.VERIFY_PHRASE -> when {
+            s.creating -> CenteredProgress("Creating your shop wallet…")
+            !merchantPhrasePending(w) -> LaunchedEffect(Unit) {
+                // Never verify a phrase from another mode; no phrase at all means back to create.
+                if (w.pendingMnemonic != null) walletViewModel.discardPendingCreation()
+                back()
+            }
+            else -> MnemonicVerifyScreen(
+                viewModel = walletViewModel,
+                onVerified = {
+                    vm.phraseVerified(walletViewModel.uiState.value.accounts.map { it.id }.toSet())
+                    walletViewModel.clearError()
+                    walletViewModel.confirmWalletCreation()
+                },
+                onBack = back,
+            )
+        }
+        WizardStep.DETAILS -> DetailsStep(s, onEdit = vm::editDetails, onSave = vm::saveDetails, onClose = exit)
+        WizardStep.WIFI -> WifiStep(s, onEdit = vm::editWifi, onContinue = vm::submitWifi, onBack = back)
+        WizardStep.PAIR -> PairStep(s, vm = vm, onBack = back)
+        WizardStep.DONE -> DoneStep(s, onFinish = exit)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StepScaffold(
+    title: String,
+    onBack: (() -> Unit)?,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(title) },
+                navigationIcon = {
+                    if (onBack != null) TextButton(onClick = onBack) { Text("Back", color = NeonCyan) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkSurface)
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun NoteCard(text: String, color: Color) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.1f))
+    ) {
+        Text(text, modifier = Modifier.padding(12.dp), color = color, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun CenteredProgress(text: String) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(color = NeonCyan)
+        Spacer(Modifier.height(16.dp))
+        Text(text, color = TextSecondary, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun WelcomeStep(onSetUp: () -> Unit, onJustWallet: () -> Unit) {
+    StepScaffold(title = "Welcome", onBack = null) {
+        Text("Set up your shop terminal", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+        Text(
+            "This creates a wallet for your shop on the CKB main network, saves your shop details, " +
+                "and pairs your Blackbox terminal with this phone. It takes about five minutes.",
+            style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onSetUp, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)) {
+            Text("Set up a terminal", color = DarkBackground)
+        }
+        OutlinedButton(onClick = onJustWallet, modifier = Modifier.fillMaxWidth()) {
+            Text("Just the wallet", color = TextPrimary)
+        }
+    }
+}
+
+@Composable
+private fun WizardField(label: String, value: String, error: String?, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { { Text(it, color = ErrorRed) } },
+        modifier = Modifier.fillMaxWidth(),
+        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = NeonCyan, unfocusedBorderColor = CardBorder)
+    )
+}
+
+@Composable
+private fun DetailsStep(s: OnboardingUiState, onEdit: (String, String, String) -> Unit, onSave: () -> Unit, onClose: () -> Unit) {
+    val d = s.details
+    // No Back into wallet creation from here: the only way out is closing the wizard.
+    StepScaffold(title = "Shop details", onBack = onClose) {
+        Text("The terminal shows these on its screen and receipts.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        WizardField("Your name", d.name, s.detailsErrors[FIELD_NAME]) { onEdit(it, d.businessName, d.location) }
+        WizardField("Business name", d.businessName, s.detailsErrors[FIELD_BUSINESS_NAME]) { onEdit(d.name, it, d.location) }
+        WizardField("Location (town or area)", d.location, s.detailsErrors[FIELD_LOCATION]) { onEdit(d.name, d.businessName, it) }
+        s.address?.let {
+            Text("Receiving address", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+            Text(groupsOfFour(it), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+        }
+        s.error?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodySmall) }
+        Button(onClick = onSave, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)) {
+            Text("Continue", color = DarkBackground)
+        }
+    }
+}
+
+@Composable
+private fun WifiStep(s: OnboardingUiState, onEdit: (String, String) -> Unit, onContinue: () -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var showPassword by remember { mutableStateOf(false) }
+    // Approval requests for refunds arrive as notifications, as on the Agent screen; continue either way.
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onContinue() }
+    StepScaffold(title = "Shop Wi-Fi", onBack = onBack) {
+        Text(
+            "The terminal joins this network to reach this phone. The password stays on this phone only until the terminal is paired.",
+            style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+        )
+        WizardField("Network name", s.wifi.ssid, null) { onEdit(it, s.wifi.password) }
+        OutlinedTextField(
+            value = s.wifi.password,
+            onValueChange = { onEdit(s.wifi.ssid, it) },
+            label = { Text("Password (empty for an open network)") },
+            singleLine = true,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            trailingIcon = { TextButton(onClick = { showPassword = !showPassword }) { Text(if (showPassword) "Hide" else "Show") } },
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = NeonCyan, unfocusedBorderColor = CardBorder)
+        )
+        s.wifiError?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodySmall) }
+        Button(
+            onClick = {
+                val needsAsk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                if (needsAsk) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else onContinue()
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)
+        ) {
+            Text("Show pairing code", color = DarkBackground)
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/** Screen on and full brightness while composed; both restored when it leaves. */
+@Composable
+private fun KeepScreenOnAndBright() {
+    val activity = LocalContext.current.findActivity() ?: return
+    DisposableEffect(activity) {
+        val window = activity.window
+        val previousBrightness = window.attributes.screenBrightness
+        val hadKeepOn = (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.attributes = window.attributes.also { it.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL }
+        onDispose {
+            window.attributes = window.attributes.also { it.screenBrightness = previousBrightness }
+            if (!hadKeepOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+}
+
+@Composable
+private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -> Unit) {
+    KeepScreenOnAndBright()
+    var trouble by remember { mutableStateOf(false) }
+    StepScaffold(title = "Pair the terminal", onBack = onBack) {
+        val qr = s.qr
+        when {
+            qr != null -> {
+                val content = when {
+                    !s.splitQr -> qr.combined
+                    s.splitPage == 0 -> qr.wifiOnly
+                    else -> qr.pairingOnly
+                }
+                if (s.splitQr) {
+                    Text(
+                        if (s.splitPage == 0) "Code 1 of 2: Wi-Fi. Scan it on the terminal, then tap Next."
+                        else "Code 2 of 2: pairing. Scan it on the terminal.",
+                        style = MaterialTheme.typography.titleSmall, color = TextPrimary
+                    )
+                } else {
+                    Text("Hold this code up to the terminal's scanner.", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                }
+                Box(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
+                    QrCodeImage(content = content, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                }
+                if (s.splitQr) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (s.splitPage == 0) {
+                            Button(onClick = vm::nextSplitQr, colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)) {
+                                Text("Next", color = DarkBackground)
+                            }
+                        }
+                        TextButton(onClick = vm::showCombinedQr) { Text("Back to a single code", color = NeonCyan) }
+                    }
+                } else {
+                    TextButton(onClick = vm::showSplitQr) { Text("Code won't scan?", color = NeonCyan) }
+                }
+                s.address?.let {
+                    Text(groupsOfFour(it), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                }
+                Text(
+                    "Check this address matches the one the terminal shows, then tap Confirm on the terminal.",
+                    style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = NeonCyan, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Waiting for the terminal…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                TextButton(onClick = { trouble = !trouble }) { Text("Having trouble?", color = NeonCyan) }
+                if (trouble) {
+                    listOf(
+                        "Make sure the phone and the terminal are on the same Wi-Fi network.",
+                        "Check the Wi-Fi password is correct (go Back to change it).",
+                        "Hold the phone 10 to 15 cm from the terminal's scanner.",
+                    ).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+                }
+            }
+            s.error != null -> {
+                Text(s.error, color = ErrorRed, style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = vm::retryPair, colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)) {
+                    Text("Try again", color = DarkBackground)
+                }
+            }
+            else -> CenteredProgress("Preparing the pairing code…")
+        }
+    }
+}
+
+@Composable
+private fun DoneStep(s: OnboardingUiState, onFinish: () -> Unit) {
+    StepScaffold(title = "Done", onBack = null) {
+        Text("Terminal ready", style = MaterialTheme.typography.headlineSmall, color = SuccessGreen)
+        s.terminalLabel?.let { Text("Terminal: ${it.ifBlank { "(no name)" }}", color = TextPrimary) }
+        s.terminalFw?.let { Text("Firmware: $it", color = TextSecondary, style = MaterialTheme.typography.bodySmall) }
+        Text(
+            "Refunds and sweeps the terminal asks for will appear on this phone for you to approve.",
+            style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+        )
+        Button(onClick = onFinish, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)) {
+            Text("Finish", color = DarkBackground)
+        }
+    }
+}

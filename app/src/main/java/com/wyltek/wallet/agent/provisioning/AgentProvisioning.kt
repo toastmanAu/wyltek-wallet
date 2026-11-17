@@ -41,6 +41,16 @@ private fun b64url(s: String): String =
     java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(s.toByteArray(Charsets.UTF_8))
 
 /**
+ * Wi-Fi-only QR content for the two-code fallback: exactly `{"wifi_ssid":"<b64url>","wifi_pass":"<b64url>"}`,
+ * encoded as in [buildProvisioningBundle]. Invalid [wifi] (see [wifiValid]) throws IllegalArgumentException;
+ * the message never contains the password.
+ */
+fun buildWifiBundle(wifi: WifiCreds): String {
+    require(wifiValid(wifi)) { "wifi credentials are invalid" }
+    return """{"wifi_ssid":"${b64url(wifi.ssid)}","wifi_pass":"${b64url(wifi.password)}"}"""
+}
+
+/**
  * Compact provisioning bundle for the BlackBox POS, or null if the device is not
  * yet paired to the relay (deviceId null/blank).
  *

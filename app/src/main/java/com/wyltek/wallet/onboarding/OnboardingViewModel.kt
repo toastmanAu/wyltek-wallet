@@ -1,0 +1,500 @@
+package com.wyltek.wallet.onboarding
+
+import android.app.Application
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.wyltek.wallet.WyltekWalletApp
+import com.wyltek.wallet.agent.MintedToken
+import com.wyltek.wallet.agent.provisioning.WifiCreds
+import com.wyltek.wallet.agent.provisioning.buildProvisioningBundle
+import com.wyltek.wallet.agent.provisioning.buildWifiBundle
+import com.wyltek.wallet.agent.provisioning.wifiValid
+import com.wyltek.wallet.agent.relay.RelayPairing
+import com.wyltek.wallet.agent.server.AgentTls
+import com.wyltek.wallet.agent.service.AgentGatewayService
+import com.wyltek.wallet.core.chain.NetworkConfig
+import com.wyltek.wallet.core.model.NetworkType
+import com.wyltek.wallet.core.model.WalletAccount
+import com.wyltek.wallet.core.native.TokenSpec
+import com.wyltek.wallet.feedback.FeedbackStore
+import com.wyltek.wallet.feedback.MerchantProfile
+import com.wyltek.wallet.feedback.TerminalLink
+import com.wyltek.wallet.feedback.profileValid
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Everything the wizard needs from outside the JVM: the phone's gateway, chain and token minting. */
+interface OnboardingPorts {
+    /** True when the phone's gateway service is running, starting it first if it is not. */
+    suspend fun ensureGatewayRunning(): Boolean
+    suspend fun deviceId(): String
+    /** SHA-256 of this phone's TLS public key, 64 lowercase hex. */
+    suspend fun tlsPinHex(): String
+    suspend fun mint(spec: TokenSpec): MintedToken
+    /** The CKB main-network tip, or null when it cannot be read from a main-network node. */
+    suspend fun mainnetTip(): Long?
+    /** Accepted terminal hellos (replay = 1). */
+    val hellos: SharedFlow<TerminalLink>
+}
+
+/** The persisted "Just the wallet" choice. */
+interface WizardFlags {
+    fun dismissed(): Boolean
+    fun setDismissed()
+}
+
+enum class WizardEntry { AUTO, SETTINGS }
+
+const val FIELD_NAME: String = "name"
+const val FIELD_BUSINESS_NAME: String = "business_name"
+const val FIELD_LOCATION: String = "location"
+
+data class DetailsForm(val name: String = "", val businessName: String = "", val location: String = "")
+
+/** The pairing codes. They carry the pairing key and the Wi-Fi password: never printed, held in memory only. */
+class PairingQr(val combined: String, val wifiOnly: String, val pairingOnly: String) {
+    override fun toString(): String = "PairingQr(<redacted>)"
+}
+
+/** Secret-bearing members ([wifi], [qr]) redact themselves, so the default toString is safe. */
+data class OnboardingUiState(
+    val started: Boolean = false,
+    val step: WizardStep = WizardStep.WELCOME,
+    val entry: WizardEntry = WizardEntry.AUTO,
+    /** Why the active account cannot be used, shown on the create step. */
+    val accountNote: String? = null,
+    /** The eligible account's first address; null until there is one. */
+    val address: String? = null,
+    val details: DetailsForm = DetailsForm(),
+    val detailsErrors: Map<String, String> = emptyMap(),
+    val wifi: WifiCreds = WifiCreds("", ""),
+    val wifiError: String? = null,
+    val qr: PairingQr? = null,
+    val splitQr: Boolean = false,
+    /** In split mode: 0 = the Wi-Fi code, 1 = the pairing code. */
+    val splitPage: Int = 0,
+    val busy: Boolean = false,
+    /** A verified phrase is being turned into a wallet. */
+    val creating: Boolean = false,
+    val error: String? = null,
+    val terminalLabel: String? = null,
+    val terminalFw: String? = null,
+)
+
+private const val MAX_PROFILE_FIELD: Int = 64
+
+private fun describeChar(cp: Int): String = when {
+    cp == '"'.code -> "a double quote (\")"
+    cp == '\\'.code -> "a backslash (\\)"
+    cp < 0x20 || cp == 0x7f -> "a control character such as a tab or line break"
+    else -> "\"" + String(Character.toChars(cp)) + "\""
+}
+
+/**
+ * Plain message for a profile text field that [profileValid] would refuse, naming the first unsupported
+ * character; null when the field is fine. Same rule: trimmed, 1..64 printable ASCII without `"` or `\`.
+ */
+fun profileFieldProblem(label: String, value: String): String? {
+    val t = value.trim()
+    if (t.isEmpty()) return "$label is required."
+    var i = 0
+    while (i < t.length) {
+        val cp = t.codePointAt(i)
+        if (cp !in 0x20..0x7e || cp == '"'.code || cp == '\\'.code) {
+            return "$label cannot contain ${describeChar(cp)}. The terminal can only show plain English letters, numbers and punctuation."
+        }
+        i += Character.charCount(cp)
+    }
+    if (t.length > MAX_PROFILE_FIELD) return "$label must be $MAX_PROFILE_FIELD characters or fewer."
+    return null
+}
+
+/** Plain message for Wi-Fi details that [wifiValid] would refuse; null when they are fine. Never quotes the password. */
+fun wifiProblem(w: WifiCreds): String? {
+    if (w.ssid.contains('\u0000') || w.password.contains('\u0000')) {
+        return "The network name or password contains an unsupported character."
+    }
+    val ssidBytes = w.ssid.toByteArray(Charsets.UTF_8).size
+    val passBytes = w.password.toByteArray(Charsets.UTF_8).size
+    return when {
+        ssidBytes == 0 -> "Enter the Wi-Fi network name."
+        ssidBytes > 32 -> "The network name is too long (32 bytes at most)."
+        passBytes in 1..7 -> "The password must be at least 8 characters. Leave it empty for an open network."
+        passBytes > 63 -> "The password is too long (63 characters at most)."
+        !wifiValid(w) -> "These Wi-Fi details are not valid."
+        else -> null
+    }
+}
+
+/**
+ * [tip] only when the node it came from was the main-network node both before and after the read;
+ * a testnet height would make the terminal skip the shop's real payments.
+ */
+fun mainnetTipFrom(activeNodeBefore: String?, activeNodeAfter: String?, tip: Long?): Long? {
+    val mainnet = NetworkConfig.forNetwork(NetworkType.MAINNET).rpcName
+    return tip?.takeIf { activeNodeBefore == mainnet && activeNodeAfter == mainnet && it >= 0 }
+}
+
+/** "ckb1qzda0cr" -> "ckb1 qzda 0cr": easier to compare by eye with the terminal's screen. */
+fun groupsOfFour(s: String): String = s.chunked(4).joinToString(" ")
+
+private fun detailsProblems(d: DetailsForm, includeEmpty: Boolean): Map<String, String> = buildMap {
+    fun check(key: String, label: String, value: String) {
+        if (!includeEmpty && value.isBlank()) return
+        profileFieldProblem(label, value)?.let { put(key, it) }
+    }
+    check(FIELD_NAME, "Your name", d.name)
+    check(FIELD_BUSINESS_NAME, "Business name", d.businessName)
+    check(FIELD_LOCATION, "Location", d.location)
+}
+
+/**
+ * The setup wizard from wallet creation to a paired terminal. All decisions live here; the screens only
+ * render [state] and forward events. The pairing key and the Wi-Fi password are held in this object's
+ * memory only and are dropped when the terminal says hello, on [finish] and when the view model is cleared.
+ */
+class OnboardingViewModel(
+    private val store: FeedbackStore,
+    private val ports: OnboardingPorts,
+    private val flags: WizardFlags,
+    scope: CoroutineScope? = null,
+) : ViewModel() {
+    private val runScope: CoroutineScope by lazy { scope ?: viewModelScope }
+
+    private val _state = MutableStateFlow(OnboardingUiState())
+    val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
+
+    private var startedOnce = false
+    private var resumeTarget: WizardStep = WizardStep.CREATE_WALLET
+    private var eligible: WalletAccount? = null
+    /** True only when [eligible] was created by this run; only then does the bundle carry start_block. */
+    private var createdInRun = false
+    private var awaitingCreation = false
+    private var accountsBeforeCreation: Set<String> = emptySet()
+    private var startBlock: Long? = null
+
+    private var minted: MintedToken? = null
+    private var helloBaselineTaken = false
+    /** The hello already in the replay cache when Pair was first reached; compared by identity, never by value. */
+    private var helloBaseline: TerminalLink? = null
+    private var pairJob: Job? = null
+    private var helloJob: Job? = null
+
+    /** Called once per wizard; later calls are ignored. */
+    fun start(entry: WizardEntry, activeAccount: WalletAccount?, accountCount: Int, merchantPhrasePending: Boolean) {
+        if (startedOnce) return
+        startedOnce = true
+        eligible = activeAccount?.takeIf(::merchantEligible)
+        val address = eligible?.addresses?.first()?.bech32m
+        val saved = store.profile()
+        val step = resumeStep(
+            WizardInputs(
+                hasEligibleAccount = eligible != null,
+                hasOtherAccounts = accountCount > 0,
+                pendingMnemonic = merchantPhrasePending,
+                // Details saved for another wallet would send the terminal the wrong receiving address.
+                profile = saved?.takeIf { it.ckb_address == address },
+                paired = store.link() != null,
+            )
+        )
+        // A finished setup reopens at Wi-Fi, so details and Wi-Fi can be changed and a fresh code produced.
+        resumeTarget = if (step == WizardStep.DONE) WizardStep.WIFI else step
+        val note = if (eligible == null && activeAccount != null) {
+            "\"${activeAccount.name}\" can't be paired with a terminal: the terminal needs a classic account on " +
+                "the CKB main network. Create a shop wallet for it below; your other wallets stay as they are."
+        } else null
+        _state.value = OnboardingUiState(
+            started = true,
+            step = if (entry == WizardEntry.AUTO) WizardStep.WELCOME else resumeTarget,
+            entry = entry,
+            accountNote = note,
+            address = address,
+            details = saved?.let { DetailsForm(it.name, it.business_name, it.location) } ?: DetailsForm(),
+        )
+    }
+
+    fun beginSetup() = setStep(WizardStep.WELCOME, resumeTarget)
+
+    /** "Just the wallet": remember the choice so the wizard never starts on its own again. */
+    fun justTheWallet() {
+        flags.setDismissed()
+        clearSecrets()
+    }
+
+    fun showVerify() = setStep(WizardStep.CREATE_WALLET, WizardStep.VERIFY_PHRASE)
+
+    /** The phrase was re-entered correctly; the wallet is being created from it. */
+    fun phraseVerified(existingAccountIds: Set<String>) {
+        if (_state.value.step != WizardStep.VERIFY_PHRASE) return
+        awaitingCreation = true
+        accountsBeforeCreation = existingAccountIds
+        _state.update { it.copy(creating = true, error = null) }
+    }
+
+    /** Fed from the wallet's state; resolves a creation started by [phraseVerified]. */
+    fun onWalletState(accounts: List<WalletAccount>, creating: Boolean, error: String?) {
+        if (!awaitingCreation) return
+        val fresh = accounts.firstOrNull { it.id !in accountsBeforeCreation }
+        if (fresh != null) {
+            awaitingCreation = false
+            if (!merchantEligible(fresh)) {
+                _state.update {
+                    it.copy(step = WizardStep.CREATE_WALLET, creating = false,
+                        error = "The new wallet is not a classic main-network account, so it cannot be paired.")
+                }
+                return
+            }
+            eligible = fresh
+            createdInRun = true
+            _state.update {
+                it.copy(step = WizardStep.DETAILS, creating = false, accountNote = null,
+                    address = fresh.addresses.first().bech32m, error = null)
+            }
+            return
+        }
+        if (!creating && error != null) {
+            // The create screen shows the wallet's own error message.
+            awaitingCreation = false
+            _state.update { it.copy(step = WizardStep.CREATE_WALLET, creating = false) }
+        }
+    }
+
+    fun editDetails(name: String, businessName: String, location: String) {
+        val d = DetailsForm(name, businessName, location)
+        _state.update { it.copy(details = d, detailsErrors = detailsProblems(d, includeEmpty = false), error = null) }
+    }
+
+    fun saveDetails() {
+        val s = _state.value
+        if (s.step != WizardStep.DETAILS) return
+        val address = s.address ?: return
+        val problems = detailsProblems(s.details, includeEmpty = true)
+        if (problems.isNotEmpty()) {
+            _state.update { it.copy(detailsErrors = problems) }
+            return
+        }
+        val p = MerchantProfile(s.details.name.trim(), s.details.businessName.trim(), s.details.location.trim(), address)
+        if (!profileValid(p)) {
+            _state.update { it.copy(error = "These details cannot be saved. Check each field.") }
+            return
+        }
+        try {
+            store.saveProfile(p)
+        } catch (e: Exception) {
+            _state.update { it.copy(error = "Your shop details could not be saved on this phone. Try again.") }
+            return
+        }
+        _state.update { it.copy(step = WizardStep.WIFI, detailsErrors = emptyMap(), error = null) }
+    }
+
+    fun editWifi(ssid: String, password: String) {
+        _state.update { it.copy(wifi = WifiCreds(ssid, password), wifiError = null) }
+    }
+
+    fun submitWifi() {
+        val s = _state.value
+        if (s.step != WizardStep.WIFI) return
+        val problem = wifiProblem(s.wifi)
+        if (problem != null) {
+            _state.update { it.copy(wifiError = problem) }
+            return
+        }
+        enterPair()
+    }
+
+    /** Try the Pair step again after an error. */
+    fun retryPair() {
+        if (_state.value.step == WizardStep.PAIR && _state.value.qr == null) enterPair()
+    }
+
+    fun showSplitQr() = _state.update { if (it.qr == null) it else it.copy(splitQr = true, splitPage = 0) }
+    fun nextSplitQr() = _state.update { if (it.splitQr) it.copy(splitPage = 1) else it }
+    fun showCombinedQr() = _state.update { it.copy(splitQr = false, splitPage = 0) }
+
+    /**
+     * One step back. False means "leave the wizard": there is no way back from Details into wallet creation,
+     * and Back is ignored while a verified phrase is being turned into a wallet.
+     */
+    fun back(): Boolean {
+        val s = _state.value
+        return when (s.step) {
+            WizardStep.WELCOME, WizardStep.DETAILS, WizardStep.DONE -> false
+            WizardStep.CREATE_WALLET -> if (s.entry == WizardEntry.AUTO) { setStep(s.step, WizardStep.WELCOME); true } else false
+            WizardStep.VERIFY_PHRASE -> { if (!awaitingCreation) setStep(s.step, WizardStep.CREATE_WALLET); true }
+            WizardStep.WIFI -> { setStep(s.step, WizardStep.DETAILS); true }
+            WizardStep.PAIR -> {
+                pairJob?.cancel()
+                helloJob?.cancel()
+                _state.update {
+                    it.copy(step = WizardStep.WIFI, qr = null, busy = false, error = null, splitQr = false, splitPage = 0)
+                }
+                true
+            }
+        }
+    }
+
+    /** The wizard is closing: drop the pairing key, the codes and the Wi-Fi details. */
+    fun finish() = clearSecrets()
+
+    override fun onCleared() {
+        clearSecrets()
+        super.onCleared()
+    }
+
+    private fun setStep(from: WizardStep, to: WizardStep) {
+        _state.update { if (it.step == from) it.copy(step = to, error = null) else it }
+    }
+
+    private fun clearSecrets() {
+        pairJob?.cancel()
+        helloJob?.cancel()
+        minted = null
+        _state.update { it.copy(wifi = WifiCreds("", ""), qr = null, busy = false) }
+    }
+
+    private fun enterPair() {
+        if (pairJob?.isActive == true) return
+        _state.update { it.copy(step = WizardStep.PAIR, busy = true, error = null, qr = null, splitQr = false, splitPage = 0) }
+        pairJob = runScope.launch { preparePair() }
+    }
+
+    private fun failPair(message: String) {
+        _state.update { if (it.step == WizardStep.PAIR) it.copy(busy = false, error = message) else it }
+    }
+
+    private suspend fun preparePair() {
+        val account = eligible ?: return failPair("No shop wallet is selected.")
+        val address = account.addresses.first().bech32m
+        val profile = store.profile()
+        if (profile == null || !profileValid(profile) || profile.ckb_address != address) {
+            _state.update { it.copy(step = WizardStep.DETAILS, busy = false, error = "Check your shop details, then continue.") }
+            return
+        }
+        val wifi = _state.value.wifi
+        if (wifiProblem(wifi) != null) {
+            _state.update { it.copy(step = WizardStep.WIFI, busy = false) }
+            return
+        }
+        if (!helloBaselineTaken) {
+            helloBaseline = ports.hellos.replayCache.lastOrNull()
+            helloBaselineTaken = true
+        }
+        if (guarded { ports.ensureGatewayRunning() } != true) {
+            return failPair("The phone's terminal service could not start. Connect this phone to the shop Wi-Fi, then try again.")
+        }
+        val token = minted ?: run {
+            val m = guarded { ports.mint(wizardTokenSpec(address)) }
+                ?: return failPair("The terminal's pairing key could not be created. Try again.")
+            if (m.tokenId.isBlank()) return failPair("The pairing key came back without an ID, so it cannot be used. Try again.")
+            minted = m
+            m
+        }
+        // The terminal routes answer only the token whose id is saved here; this replaces any earlier pairing.
+        try {
+            store.savePairingTokenId(token.tokenId)
+        } catch (e: Exception) {
+            return failPair("The pairing key could not be saved on this phone. Try again.")
+        }
+        val deviceId = guarded { ports.deviceId() } ?: return failPair("This phone's device ID could not be read. Try again.")
+        val pin = guarded { ports.tlsPinHex() }
+            ?: return failPair("This phone's secure-link key is unavailable. Restart the app and try again.")
+        if (createdInRun && startBlock == null) startBlock = guarded { ports.mainnetTip() }?.takeIf { it >= 0 }
+        val qr = try {
+            val combined = buildProvisioningBundle(deviceId, token.token, pin, wifi = wifi, startBlock = startBlock)
+            val pairingOnly = buildProvisioningBundle(deviceId, token.token, pin, startBlock = startBlock)
+            if (combined == null || pairingOnly == null) null else PairingQr(combined, buildWifiBundle(wifi), pairingOnly)
+        } catch (e: IllegalArgumentException) {
+            null
+        } ?: return failPair("The pairing code could not be built. Try again.")
+        if (_state.value.step != WizardStep.PAIR) return
+        _state.update { it.copy(qr = qr, busy = false, error = null) }
+        listenForHello()
+    }
+
+    private fun listenForHello() {
+        helloJob?.cancel()
+        val baseline = helloBaseline
+        helloJob = runScope.launch {
+            val link = ports.hellos.first { it !== baseline }
+            onHello(link)
+        }
+    }
+
+    private fun onHello(link: TerminalLink) {
+        if (_state.value.step != WizardStep.PAIR) return
+        helloJob = null
+        clearSecrets()
+        _state.update { it.copy(step = WizardStep.DONE, terminalLabel = link.label, terminalFw = link.fw, error = null) }
+    }
+
+    /** Runs [block]; any failure other than cancellation reads as null. Exception text is never shown or logged. */
+    private suspend fun <T> guarded(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** Plain SharedPreferences: the dismissed flag is not a secret. */
+class SharedPrefsWizardFlags(context: Context) : WizardFlags {
+    private val prefs = context.applicationContext.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+    override fun dismissed(): Boolean = prefs.getBoolean(KEY_DISMISSED, false)
+    override fun setDismissed() { prefs.edit().putBoolean(KEY_DISMISSED, true).apply() }
+
+    private companion object { const val KEY_DISMISSED = "wizard_dismissed" }
+}
+
+/** Production ports: the same gateway, service start, device id and TLS pin the Agent screen uses. */
+class AppOnboardingPorts(
+    private val app: Application,
+    private val readMainnetTip: suspend () -> Long?,
+) : OnboardingPorts {
+    private val gateway = (app as WyltekWalletApp).agentGateway
+
+    override val hellos: SharedFlow<TerminalLink> get() = gateway.terminalHellos
+
+    override suspend fun ensureGatewayRunning(): Boolean {
+        if (AgentGatewayService.isRunning()) return true
+        try {
+            AgentGatewayService.start(app)
+        } catch (e: Exception) { // e.g. a foreground-service start refused by the system
+            Log.w(TAG, "gateway service start refused: ${e.javaClass.simpleName}")
+            return false
+        }
+        // The service starts asynchronously and stops itself when it cannot bind (no LAN or Tailnet address).
+        repeat(START_POLLS) {
+            if (AgentGatewayService.isRunning()) return true
+            delay(START_POLL_MS)
+        }
+        return AgentGatewayService.isRunning()
+    }
+
+    override suspend fun deviceId(): String = withContext(Dispatchers.IO) { RelayPairing.ensureDeviceId(gateway.secure) }
+
+    override suspend fun tlsPinHex(): String = withContext(Dispatchers.IO) { AgentTls.pinHex(gateway.loadTls().keyStore) }
+
+    override suspend fun mint(spec: TokenSpec): MintedToken = gateway.tokenService.mint(spec)
+
+    override suspend fun mainnetTip(): Long? = readMainnetTip()
+
+    private companion object {
+        const val TAG = "Onboarding"
+        const val START_POLLS = 50
+        const val START_POLL_MS = 100L
+    }
+}

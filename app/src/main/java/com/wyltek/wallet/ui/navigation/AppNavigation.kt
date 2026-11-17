@@ -13,10 +13,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -32,6 +32,9 @@ import com.wyltek.wallet.feedback.FeedbackStore
 import com.wyltek.wallet.feedback.FeedbackViewModel
 import com.wyltek.wallet.feedback.OkHttpFeedbackTransport
 import com.wyltek.wallet.feedback.SecureKeyValueBlobs
+import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
+import com.wyltek.wallet.onboarding.WizardEntry
+import com.wyltek.wallet.onboarding.shouldAutoStart
 
 sealed class Screen(val route: String, val label: String) {
     data object Home : Screen("home", "Home")
@@ -57,6 +60,7 @@ sealed class Screen(val route: String, val label: String) {
     data object Dao : Screen("dao", "DAO")
     data object Agent : Screen("agent", "Agent")
     data object Feedback : Screen("feedback", "Pilot feedback")
+    data object Onboarding : Screen("onboarding", "Set up terminal")
     data object AgentApproval : Screen("agent-approval", "Approvals")
     data object Prepaid : Screen("prepaid", "Prepaid")
     data object PrepaidCard : Screen("prepaid-card/{reserveId}", "Prepaid card") {
@@ -87,6 +91,12 @@ fun AppNavigation(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val viewModel: WalletViewModel = viewModel()
+    val context = LocalContext.current
+    // Accounts load synchronously in WalletViewModel's init, so this is decided before Home is ever shown.
+    // Saveable (a plain Boolean) so a recreated activity keeps the same graph start.
+    val autoStartWizard = rememberSaveable {
+        shouldAutoStart(viewModel.uiState.value.accounts.size, SharedPrefsWizardFlags(context).dismissed())
+    }
 
     // Navigate to the approval screen when a notification deep-link fires.
     LaunchedEffect(approvalDeepLinkId) {
@@ -125,7 +135,9 @@ fun AppNavigation(
                             selected = currentDestination?.hierarchy?.any { it.route == screen.route } == true,
                             onClick = {
                                 navController.navigate(screen.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
+                                    // Home, not the graph start: when the wizard auto-started, the graph
+                                    // starts at Onboarding, which is no longer on the back stack.
+                                    popUpTo(Screen.Home.route) {
                                         saveState = true
                                     }
                                     launchSingleTop = true
@@ -140,7 +152,7 @@ fun AppNavigation(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = Screen.Home.route,
+            startDestination = if (autoStartWizard) Screen.Onboarding.route else Screen.Home.route,
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(Screen.Home.route) {
@@ -184,7 +196,25 @@ fun AppNavigation(
                     onAgent = { navController.navigate(Screen.Agent.route) },
                     onPrepaid = { navController.navigate(Screen.Prepaid.route) },
                     onFeedback = { navController.navigate(Screen.Feedback.route) },
+                    onSetupTerminal = { navController.navigate(Screen.Onboarding.route) },
                     viewModel = viewModel
+                )
+            }
+            composable(Screen.Onboarding.route) {
+                // The auto-started wizard is the graph start (nothing below it); from Settings it sits on top.
+                val fromSettings = navController.previousBackStackEntry != null
+                OnboardingScreen(
+                    entry = if (fromSettings) WizardEntry.SETTINGS else WizardEntry.AUTO,
+                    walletViewModel = viewModel,
+                    onExit = {
+                        if (fromSettings) {
+                            navController.popBackStack()
+                        } else {
+                            navController.navigate(Screen.Home.route) {
+                                popUpTo(Screen.Onboarding.route) { inclusive = true }
+                            }
+                        }
+                    }
                 )
             }
             composable(Screen.Feedback.route) {

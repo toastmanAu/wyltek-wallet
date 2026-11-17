@@ -180,4 +180,27 @@ class AgentProvisioningTest {
         val s = WifiCreds("Shop WiFi", "hunter2hunter2").toString()
         assertFalse(s.contains("hunter2"))
     }
+
+    @Test
+    fun `wifi only bundle is exactly the two wifi fields`() {
+        assertEquals(
+            """{"wifi_ssid":"U2hvcCBXaUZp","wifi_pass":"cGEic3Ncd29yZDE"}""",
+            buildWifiBundle(WifiCreds("Shop WiFi", "pa\"ss\\word1"))
+        )
+        assertEquals("""{"wifi_ssid":"U2hvcCBXaUZp","wifi_pass":""}""", buildWifiBundle(WifiCreds("Shop WiFi", "")))
+    }
+
+    @Test
+    fun `wifi only bundle uses the same encoding as the combined bundle`() {
+        val w = WifiCreds("Caf\u00e9 \u20ac", "p\u00e4ssword-1")
+        val combined = buildProvisioningBundle("d", "tok", PIN, wifi = w)!!
+        val inner = buildWifiBundle(w).removePrefix("{").removeSuffix("}")
+        assertTrue(combined.endsWith(",$inner}"))
+    }
+
+    @Test
+    fun `wifi only bundle refuses invalid credentials without echoing the password`() {
+        try { buildWifiBundle(WifiCreds("ok", "short1")); fail("expected throw") }
+        catch (e: IllegalArgumentException) { assertFalse(e.message.orEmpty().contains("short1")) }
+    }
 }
