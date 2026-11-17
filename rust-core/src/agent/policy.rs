@@ -223,4 +223,54 @@ mod tests {
         // 10 + 5 = 15 <= 50 window_limit -> allowed (auto, since 5 <= 1000 auto_limit)
         assert!(matches!(d, Decision::AllowAuto { amount: 5, .. }));
     }
+
+    // The wallet's merchant-onboarding wizard mints its pairing key with exactly this cap
+    // (app/.../onboarding/MerchantRules.kt `wizardTokenSpec`): cumulative 0, no window,
+    // auto_limit 1 shannon. These tests pin what that cap means, so a policy change that
+    // alters it fails here, visibly.
+    #[test]
+    fn wizard_cap_auto_limit_one_shannon() {
+        let to = real_addr();
+        let (t, p, a) = setup(1, 0, 0, 0);
+        // Residual: 0 and 1 shannon are NOT above auto_limit, so they are AllowAuto (strict `>`).
+        let d = decide(t.clone(), p.clone(), intent(1, "n1", &to), fresh_view(), ctx(&a, 1));
+        assert!(matches!(d, Decision::AllowAuto { amount: 1, .. }), "{d:?}");
+        let d = decide(t.clone(), p.clone(), intent(0, "n0", &to), fresh_view(), ctx(&a, 1));
+        assert!(matches!(d, Decision::AllowAuto { amount: 0, .. }), "{d:?}");
+        for amount in [2_i64, 6_100_000_000, i64::MAX] {
+            let d = decide(t.clone(), p.clone(), intent(amount, "n2", &to), fresh_view(), ctx(&a, 1));
+            assert!(matches!(d, Decision::NeedApproval { amount: x, .. } if x == amount), "amount {amount}: {d:?}");
+        }
+    }
+
+    #[test]
+    fn wizard_cap_repeated_requests_never_deny() {
+        let to = real_addr();
+        let (t, p, a) = setup(1, 0, 0, 0);
+        let mut spent: i64 = 0;
+        for i in 0..1000 {
+            let amount = 10_000_000_000_000_i64; // 100,000 CKB each
+            let view = LedgerView { cumulative_spent: spent, window_spent: spent, nonce_seen: false };
+            let d = decide(t.clone(), p.clone(), intent(amount, &format!("n{i}"), &to), view, ctx(&a, 1));
+            assert!(matches!(d, Decision::NeedApproval { .. }), "request {i}: {d:?}");
+            spent = spent.saturating_add(amount);
+        }
+        // Even with the ledger saturated, the cap never refuses.
+        let view = LedgerView { cumulative_spent: i64::MAX, window_spent: i64::MAX, nonce_seen: false };
+        let d = decide(t, p, intent(i64::MAX, "last", &to), view, ctx(&a, 1));
+        assert!(matches!(d, Decision::NeedApproval { .. }), "{d:?}");
+    }
+
+    // Today's meaning of auto_limit = 0 is NO auto limit: every amount is AllowAuto (the
+    // `cap.auto_limit > 0 &&` guard in `decide`). Pinned so that making 0 mean "always ask"
+    // is a deliberate, visible change to this test.
+    #[test]
+    fn auto_limit_zero_means_every_amount_is_auto() {
+        let to = real_addr();
+        let (t, p, a) = setup(0, 0, 0, 0);
+        for amount in [1_i64, 2, 6_100_000_000, i64::MAX] {
+            let d = decide(t.clone(), p.clone(), intent(amount, "n1", &to), fresh_view(), ctx(&a, 1));
+            assert!(matches!(d, Decision::AllowAuto { amount: x, .. } if x == amount), "amount {amount}: {d:?}");
+        }
+    }
 }
