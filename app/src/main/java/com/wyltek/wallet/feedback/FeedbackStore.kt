@@ -1,7 +1,8 @@
 package com.wyltek.wallet.feedback
 
 import android.content.Context
-import com.wyltek.wallet.agent.store.AgentSecureStore
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -17,7 +18,13 @@ data class TerminalLink(val label: String, val feedbackToken: String, val fw: St
 }
 
 @Serializable
-data class SubmissionRecord(val submissionId: String, val submittedAt: Long, val terminalId: String)
+data class SubmissionRecord(
+    val submissionId: String,
+    val submittedAt: Long,
+    val terminalId: String,
+    /** SHA-256 of the answers JSON that was stored; null for a record saved before this field existed. */
+    val answersHash: String? = null,
+)
 
 @Serializable
 data class FeedbackDraft(val answers: JsonObject = JsonObject(emptyMap()), val pendingSubmissionId: String? = null, val pendingAnswersHash: String? = null)
@@ -28,12 +35,22 @@ interface KeyValueBlobs {
     fun delete(key: String)
 }
 
-/** Production adapter: strings as UTF-8 bytes in the encrypted [AgentSecureStore] (the link holds a credential). */
+/**
+ * Production adapter: strings in their own EncryptedSharedPreferences file (the link holds a credential),
+ * kept apart from the agent's secret store so a draft save never rewrites the agent database passphrase.
+ * The master-key scheme mirrors AgentSecureStore.
+ */
 class SecureKeyValueBlobs(context: Context) : KeyValueBlobs {
-    private val secure = AgentSecureStore(context)
-    override fun load(key: String): String? = secure.loadBlob(key)?.toString(Charsets.UTF_8)
-    override fun store(key: String, value: String) = secure.storeBlob(key, value.toByteArray(Charsets.UTF_8))
-    override fun delete(key: String) = secure.deleteBlob(key)
+    private val prefs = EncryptedSharedPreferences.create(
+        context,
+        "feedback_secure_store",
+        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+    override fun load(key: String): String? = prefs.getString(key, null)
+    override fun store(key: String, value: String) { prefs.edit().putString(key, value).apply() }
+    override fun delete(key: String) { prefs.edit().remove(key).apply() }
 }
 
 private val blobJson: Json = Json { ignoreUnknownKeys = true }
@@ -41,6 +58,7 @@ private val blobJson: Json = Json { ignoreUnknownKeys = true }
 private const val KEY_PROFILE: String = "feedback.profile"
 private const val KEY_LINK: String = "feedback.link"
 private const val KEY_DRAFT: String = "feedback.draft"
+private const val KEY_DRAFT_UNREADABLE: String = "feedback.draft.unreadable"
 private const val KEY_LAST: String = "feedback.last"
 private const val KEY_SYNCED: String = "feedback.profile_synced"
 
@@ -52,7 +70,19 @@ class FeedbackStore(private val blobs: KeyValueBlobs) {
     fun link(): TerminalLink? = read(KEY_LINK)
     fun saveLink(l: TerminalLink) = write(KEY_LINK, l)
 
-    fun draft(): FeedbackDraft = read(KEY_DRAFT) ?: FeedbackDraft()
+    /**
+     * An unparseable draft blob is copied once to [KEY_DRAFT_UNREADABLE] (overwriting any earlier copy) before the
+     * empty draft is returned, so the next edit cannot destroy the only copy. A failing blob source copies nothing.
+     */
+    fun draft(): FeedbackDraft {
+        val raw: String = try { blobs.load(KEY_DRAFT) } catch (_: Exception) { null } ?: return FeedbackDraft()
+        return try {
+            blobJson.decodeFromString<FeedbackDraft>(raw)
+        } catch (_: Exception) {
+            try { blobs.store(KEY_DRAFT_UNREADABLE, raw) } catch (_: Exception) { /* nothing more can be done */ }
+            FeedbackDraft()
+        }
+    }
     fun saveDraft(d: FeedbackDraft) = write(KEY_DRAFT, d)
 
     fun lastSubmission(): SubmissionRecord? = read(KEY_LAST)
@@ -79,4 +109,4 @@ private val PROFILE_TEXT: Regex = Regex("^[\\x20-\\x21\\x23-\\x5b\\x5d-\\x7e]{1,
 /** Mirrors the Worker: each text field is 1..64 printable ASCII without '"' or '\' after trimming; mainnet address. */
 fun profileValid(p: MerchantProfile): Boolean =
     listOf(p.name, p.business_name, p.location).all { PROFILE_TEXT.matches(it.trim()) } &&
-        p.ckb_address.startsWith("ckb1")
+        bech32mValid(p.ckb_address, listOf("ckb"))

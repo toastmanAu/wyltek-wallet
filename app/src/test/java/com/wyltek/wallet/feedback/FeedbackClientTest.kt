@@ -25,7 +25,7 @@ private class FakeTransport(private val reply: () -> HttpReply) : FeedbackTransp
 class FeedbackClientTest {
     private val token = "tok-secret-123"
     private val id = "0b9f3c1e-6c5a-4d6e-8a57-1d2f3a4b5c6d"
-    private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", "ckb1qzda0cr0")
+    private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4")
     private val answers: JsonObject = buildJsonObject { put("role", "owner") }
 
     private fun client(t: FakeTransport) = FeedbackClient(t)
@@ -42,7 +42,7 @@ class FeedbackClientTest {
         assertEquals("application/json", c.headers["content-type"])
         val expected = Json.parseToJsonElement(
             """{"schema":"kenya-pilot-v1","submission_id":"$id","submitted_at":1790000000,
-            "profile":{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr0"},
+            "profile":{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4"},
             "app_version":"1.2.3","answers":{"role":"owner"}}"""
         )
         assertEquals(expected, Json.parseToJsonElement(c.body))
@@ -133,7 +133,7 @@ class FeedbackClientTest {
         assertEquals("https://report.blackboxdata.xyz/v1/profile", c.url)
         assertEquals(token, c.headers["x-feedback-token"])
         assertEquals(
-            Json.parseToJsonElement("""{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr0"}"""),
+            Json.parseToJsonElement("""{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4"}"""),
             Json.parseToJsonElement(c.body)
         )
     }

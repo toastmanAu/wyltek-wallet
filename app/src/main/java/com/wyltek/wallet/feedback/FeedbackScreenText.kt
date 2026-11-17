@@ -14,19 +14,27 @@ fun blockReason(block: SubmitBlock): String? = when (block) {
     SubmitBlock.TERMINAL_NOT_ENROLLED ->
         "This terminal is not registered for pilot reports. Contact the Blackbox team."
     SubmitBlock.NOTHING_ANSWERED -> "Answer at least one question."
+    SubmitBlock.NO_CHANGES -> "No changes since your last submission."
 }
 
 fun submitLabel(lastSubmittedAt: Long?): String = if (lastSubmittedAt == null) "Submit" else "Submit an update"
 
-/** "Submitted <local date and time>"; [epochSeconds] is the stored submit time. */
+/**
+ * "Submitted <local date and time>", then " · Terminal <id>" when [terminalId] is known, then
+ * " · changes not sent yet" when [changesNotSent]; [epochSeconds] is the stored submit time.
+ */
 fun submittedLine(
     epochSeconds: Long,
     locale: Locale = Locale.getDefault(),
     zone: TimeZone = TimeZone.getDefault(),
+    terminalId: String? = null,
+    changesNotSent: Boolean = false,
 ): String {
     val fmt: DateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
     fmt.timeZone = zone
-    return "Submitted " + fmt.format(Date(epochSeconds * 1000))
+    return "Submitted " + fmt.format(Date(epochSeconds * 1000)) +
+        (terminalId?.let { " · Terminal $it" } ?: "") +
+        (if (changesNotSent) " · changes not sent yet" else "")
 }
 
 /** Truncates to [max] UTF-16 units without leaving a lone high surrogate at the cut. */

@@ -13,7 +13,7 @@ import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import java.util.UUID
 
-enum class SubmitBlock { NONE, NO_PROFILE, NO_TERMINAL, TERMINAL_NOT_ENROLLED, NOTHING_ANSWERED }
+enum class SubmitBlock { NONE, NO_PROFILE, NO_TERMINAL, TERMINAL_NOT_ENROLLED, NOTHING_ANSWERED, NO_CHANGES }
 
 data class FeedbackUiState(
     val schema: FeedbackSchema,
@@ -25,6 +25,7 @@ data class FeedbackUiState(
     val terminalId: String? = null,
     val message: String? = null,
     val badKey: String? = null, // question id to scroll to after a rejection
+    val changesNotSent: Boolean = false, // answers differ from the last submission
 )
 
 private const val COMMENT_SUFFIX: String = "_comment"
@@ -61,6 +62,7 @@ class FeedbackViewModel(
     private val lock = Any()
 
     private var link: TerminalLink? = store.link()
+    private var lastHash: String? = store.lastSubmission()?.answersHash
     private var pendingId: String? = store.draft().pendingSubmissionId
     private var pendingHash: String? = store.draft().pendingAnswersHash
 
@@ -74,6 +76,7 @@ class FeedbackViewModel(
         return FeedbackUiState(
             schema = schema, answers = answers, profile = profile,
             block = blockOf(profile, link, answers),
+            changesNotSent = last?.answersHash?.let { it != answersHash(answers) } ?: false,
             lastSubmittedAt = last?.submittedAt,
             terminalId = link?.terminalId ?: last?.terminalId,
         )
@@ -84,18 +87,34 @@ class FeedbackViewModel(
         link == null -> SubmitBlock.NO_TERMINAL
         link.feedbackToken.isEmpty() -> SubmitBlock.TERMINAL_NOT_ENROLLED
         validateAnswers(schema, answers) == "empty" -> SubmitBlock.NOTHING_ANSWERED
+        lastHash != null && lastHash == answersHash(answers) -> SubmitBlock.NO_CHANGES
         else -> SubmitBlock.NONE
     }
 
     private fun reduce(transform: (FeedbackUiState) -> FeedbackUiState) {
-        _state.value = transform(_state.value).let { it.copy(block = blockOf(it.profile, link, it.answers)) }
+        _state.value = transform(_state.value).let {
+            it.copy(
+                block = blockOf(it.profile, link, it.answers),
+                changesNotSent = lastHash?.let { h -> h != answersHash(it.answers) } ?: false,
+            )
+        }
     }
 
     fun edit(change: (FeedbackAnswers) -> FeedbackAnswers) = synchronized(lock) {
         val next: FeedbackAnswers = change(_state.value.answers)
         if (next == _state.value.answers) return@synchronized
-        store.saveDraft(FeedbackDraft(next.toJson(), pendingId, pendingHash))
-        reduce { it.copy(answers = next, badKey = null) }
+        val saveFailed: Boolean = try {
+            store.saveDraft(FeedbackDraft(next.toJson(), pendingId, pendingHash))
+            false
+        } catch (_: Exception) {
+            true
+        }
+        reduce {
+            it.copy(
+                answers = next, badKey = null,
+                message = if (saveFailed) "Could not save your answers on this phone. They will be lost if the app closes." else it.message,
+            )
+        }
     }
 
     fun refresh() = synchronized(lock) {
@@ -154,13 +173,13 @@ class FeedbackViewModel(
         }
         val submittedAt: Long = now()
         val result: SubmitResult = client.submit(token, id, submittedAt, profile, appVersion, answers.toJson())
-        synchronized(lock) { apply(result, token, id, submittedAt) }
+        synchronized(lock) { apply(result, token, id, submittedAt, answers) }
     }
 
-    private fun apply(result: SubmitResult, token: String, id: String, submittedAt: Long) {
+    private fun apply(result: SubmitResult, token: String, id: String, submittedAt: Long, answers: FeedbackAnswers) {
         when (result) {
             is SubmitResult.Stored -> {
-                store.saveLastSubmission(SubmissionRecord(id, submittedAt, result.terminalId))
+                store.saveLastSubmission(SubmissionRecord(id, submittedAt, result.terminalId, answersHash(answers)))
                 val current: TerminalLink? = store.link()
                 if (current != null && current.feedbackToken == token) {
                     val updated = current.copy(terminalId = result.terminalId)
@@ -171,6 +190,7 @@ class FeedbackViewModel(
                 }
                 pendingId = null
                 pendingHash = null
+                lastHash = answersHash(answers)
                 // Keep the CURRENT answers (an edit may have landed while the request was in flight).
                 store.saveDraft(FeedbackDraft(_state.value.answers.toJson(), null, null))
                 reduce { it.copy(submitting = false, lastSubmittedAt = submittedAt, terminalId = link?.terminalId) }
@@ -192,6 +212,9 @@ class FeedbackViewModel(
             val id: String = detail.substringAfter(':').removeSuffix(COMMENT_SUFFIX)
             val label: String? = schema.question(id)?.label
             if (label != null) return "One answer was not accepted: $label"
+        }
+        if (detail == "bad_body") {
+            return "The form could not be accepted. Check the business details in terminal setup and this phone's date and time, then try again."
         }
         return "The form could not be accepted ($detail)."
     }

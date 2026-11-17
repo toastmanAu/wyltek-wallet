@@ -173,7 +173,7 @@ private fun SubmitBar(state: FeedbackUiState, onSubmit: () -> Unit) {
     Surface(color = DarkSurface, tonalElevation = 3.dp) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             state.lastSubmittedAt?.let {
-                Text(submittedLine(it), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text(submittedLine(it, terminalId = state.terminalId, changesNotSent = state.changesNotSent), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
             if (reason != null) {
                 Text(reason, style = MaterialTheme.typography.bodySmall, color = TextSecondary)

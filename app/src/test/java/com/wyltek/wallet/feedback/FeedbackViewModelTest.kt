@@ -44,7 +44,7 @@ private class VmTransport : FeedbackTransport {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedbackViewModelTest {
-    private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", "ckb1qzda0cr0")
+    private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4")
     private val blobs = VmBlobs()
     private val store = FeedbackStore(blobs)
     private val transport = VmTransport()
@@ -158,7 +158,7 @@ class FeedbackViewModelTest {
         answer(v)
         v.submit(); advanceUntilIdle()
         assertEquals("t_9", store.link()!!.terminalId)
-        assertEquals(SubmissionRecord("id-1", clock, "t_9"), store.lastSubmission())
+        assertEquals(SubmissionRecord("id-1", clock, "t_9", sha(Json.parseToJsonElement("{\"role\":\"Owner\"}").toString())), store.lastSubmission())
         assertEquals("t_9", v.state.value.terminalId)
         assertEquals(clock, v.state.value.lastSubmittedAt)
         assertEquals(false, v.state.value.submitting)
@@ -174,7 +174,7 @@ class FeedbackViewModelTest {
         store.saveLink(other)
         transport.gate!!.complete(Unit); advanceUntilIdle()
         assertEquals(other, store.link())
-        assertEquals(SubmissionRecord("id-1", clock, "t_9"), store.lastSubmission())
+        assertEquals(SubmissionRecord("id-1", clock, "t_9", sha(Json.parseToJsonElement("{\"role\":\"Owner\"}").toString())), store.lastSubmission())
     }
 
     @Test fun rejected_bad_key_sets_badkey_and_keeps_draft() = runTest {
@@ -261,7 +261,7 @@ class FeedbackViewModelTest {
         answer(v, "Manager")
         v.submit(); advanceUntilIdle()
         assertEquals(1, transport.puts.size)
-        assertEquals(sha("tok" + "\u0000" + """{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr0"}"""), store.profileSyncedHash())
+        assertEquals(sha("tok" + "\u0000" + """{"name":"Njeri","business_name":"Mama Njeri's Shop","location":"Nairobi","ckb_address":"ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4"}"""), store.profileSyncedHash())
     }
 
     @Test fun failed_profile_put_does_not_block_and_is_retried() = runTest {
@@ -275,6 +275,80 @@ class FeedbackViewModelTest {
         answer(v, "Manager")
         v.submit(); advanceUntilIdle()
         assertEquals(2, transport.puts.size)
+    }
+
+    @Test fun rejected_bad_body_shows_the_actionable_message() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { HttpReply(400, """{"error":"bad_body"}""") }
+        v.submit(); advanceUntilIdle()
+        assertEquals(
+            "The form could not be accepted. Check the business details in terminal setup and this phone's date and time, then try again.",
+            v.state.value.message
+        )
+    }
+
+    @Test fun other_rejected_details_keep_their_message() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        transport.feedbackReply = { HttpReply(400, """{"error":"weird"}""") }
+        v.submit(); advanceUntilIdle()
+        assertTrue(v.state.value.message!!.startsWith("The form could not be accepted ("))
+    }
+
+    @Test fun edit_save_failure_keeps_edit_and_sets_message() = runTest {
+        val failing = object : KeyValueBlobs {
+            val inner = VmBlobs()
+            var failWrites = false
+            override fun load(key: String): String? = inner.load(key)
+            override fun store(key: String, value: String) { if (failWrites) throw RuntimeException("disk full") else inner.store(key, value) }
+            override fun delete(key: String) = inner.delete(key)
+        }
+        val st = FeedbackStore(failing)
+        st.saveProfile(profile)
+        st.saveLink(TerminalLink("Counter", "tok", "1.0"))
+        val v = FeedbackViewModel(st, FeedbackClient(transport), "1.0", now = { clock }, newId = { "id-${++ids}" },
+            scope = TestScope(StandardTestDispatcher(testScheduler)))
+        failing.failWrites = true
+        answer(v)
+        assertEquals(Answer.Text("Owner"), v.state.value.answers.values["role"])
+        assertEquals("Could not save your answers on this phone. They will be lost if the app closes.", v.state.value.message)
+        assertEquals(SubmitBlock.NONE, v.state.value.block)
+    }
+
+    @Test fun no_changes_block_after_success_then_lifted_by_edit() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        v.submit(); advanceUntilIdle()
+        assertEquals(SubmitBlock.NO_CHANGES, v.state.value.block)
+        assertEquals(false, v.state.value.changesNotSent)
+        v.submit(); advanceUntilIdle()
+        assertEquals(1, transport.posts.size)
+        answer(v, "Manager")
+        assertEquals(SubmitBlock.NONE, v.state.value.block)
+        assertEquals(true, v.state.value.changesNotSent)
+        answer(v, "Owner")
+        assertEquals(SubmitBlock.NO_CHANGES, v.state.value.block)
+    }
+
+    @Test fun no_changes_block_survives_a_restart() = runTest {
+        ready()
+        val v = vm()
+        answer(v)
+        v.submit(); advanceUntilIdle()
+        assertEquals(SubmitBlock.NO_CHANGES, vm().state.value.block)
+    }
+
+    @Test fun record_without_hash_never_blocks_and_shows_no_changes_flag() = runTest {
+        ready()
+        store.saveLastSubmission(SubmissionRecord("old", clock, "t_9"))
+        store.saveDraft(FeedbackDraft(kotlinx.serialization.json.buildJsonObject { put("role", kotlinx.serialization.json.JsonPrimitive("Owner")) }))
+        val v = vm()
+        assertEquals(SubmitBlock.NONE, v.state.value.block)
+        assertEquals(false, v.state.value.changesNotSent)
     }
 
     @Test fun message_shown_clears_message() = runTest {

@@ -17,6 +17,7 @@ class FeedbackScreenTextTest {
             blockReason(SubmitBlock.TERMINAL_NOT_ENROLLED)
         )
         assertEquals("Answer at least one question.", blockReason(SubmitBlock.NOTHING_ANSWERED))
+        assertEquals("No changes since your last submission.", blockReason(SubmitBlock.NO_CHANGES))
     }
 
     @Test fun submitLabels() {
@@ -35,6 +36,17 @@ class FeedbackScreenTextTest {
         assertEquals(true, a != b)
         assertEquals(true, b.startsWith("Submitted Jan 1, 1970, 3:00"))
     }
+}
+
+class SubmittedLineSuffixTest {
+    private val utc = TimeZone.getTimeZone("UTC")
+    private fun line(t: String?, c: Boolean) = submittedLine(0L, Locale.US, utc, terminalId = t, changesNotSent = c)
+    private val base = submittedLine(0L, Locale.US, utc)
+
+    @Test fun noTerminalNoChanges() = assertEquals(base, line(null, false))
+    @Test fun terminalNoChanges() = assertEquals("$base · Terminal t_9", line("t_9", false))
+    @Test fun terminalAndChanges() = assertEquals("$base · Terminal t_9 · changes not sent yet", line("t_9", true))
+    @Test fun changesWithoutTerminal() = assertEquals("$base · changes not sent yet", line(null, true))
 }
 
 class CapTextTest {

@@ -24,7 +24,7 @@ private class ThrowingBlobs : KeyValueBlobs {
 class FeedbackStoreTest {
     private val blobs = MapBlobs()
     private val store = FeedbackStore(blobs)
-    private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsq")
+    private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdnnw7qkdnnclfkg59uzn8umtfd2kwxceqxwquc4")
 
     @Test fun profile_round_trips() {
         assertNull(store.profile())
@@ -80,6 +80,40 @@ class FeedbackStoreTest {
     @Test fun corrupt_draft_reads_as_empty_draft() {
         blobs.map["feedback.draft"] = "not json{"
         assertEquals(FeedbackDraft(), store.draft())
+    }
+
+    @Test fun unparseable_draft_is_copied_once_to_the_unreadable_key() {
+        blobs.map["feedback.draft"] = "not json{"
+        assertEquals(FeedbackDraft(), store.draft())
+        assertEquals("not json{", blobs.map["feedback.draft.unreadable"])
+        blobs.map["feedback.draft"] = "[also bad"
+        store.draft()
+        assertEquals("[also bad", blobs.map["feedback.draft.unreadable"])
+    }
+
+    @Test fun absent_or_good_draft_makes_no_unreadable_copy() {
+        store.draft()
+        store.saveDraft(FeedbackDraft(JsonObject(mapOf("role" to JsonPrimitive("Owner")))))
+        store.draft()
+        assertFalse(blobs.map.containsKey("feedback.draft.unreadable"))
+    }
+
+    @Test fun failing_blob_source_copies_nothing_and_returns_empty_draft() {
+        val writes = mutableListOf<String>()
+        val failing = object : KeyValueBlobs {
+            override fun load(key: String): String? = throw RuntimeException("keystore failure")
+            override fun store(key: String, value: String) { writes.add(key) }
+            override fun delete(key: String) = Unit
+        }
+        assertEquals(FeedbackDraft(), FeedbackStore(failing).draft())
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun record_without_hash_loads_with_null_hash() {
+        blobs.map["feedback.last"] = """{"submissionId":"s","submittedAt":1,"terminalId":"t"}"""
+        assertNull(store.lastSubmission()?.answersHash)
+        store.saveLastSubmission(SubmissionRecord("s", 1, "t", "h"))
+        assertEquals("h", store.lastSubmission()?.answersHash)
     }
 
     @Test fun corrupt_last_submission_reads_as_absent() {
