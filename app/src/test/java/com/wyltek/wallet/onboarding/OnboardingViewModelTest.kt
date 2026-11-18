@@ -14,6 +14,7 @@ import com.wyltek.wallet.feedback.FeedbackStore
 import com.wyltek.wallet.feedback.KeyValueBlobs
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
+import com.wyltek.wallet.feedback.WizardTokenRef
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -68,6 +69,12 @@ private class FakePorts : OnboardingPorts {
         return MintedToken(token, tokenId)
     }
     override suspend fun mainnetTip(): Long? { tipReads++; return tip }
+    val revoked: MutableList<String> = mutableListOf()
+    var revokeFails: Boolean = false
+    override suspend fun revoke(tokenId: String) {
+        if (revokeFails) throw IllegalStateException("db closed")
+        revoked.add(tokenId)
+    }
 }
 
 private class FakeFlags : WizardFlags {
@@ -134,6 +141,73 @@ class OnboardingViewModelTest {
         v.editWifi("Shop WiFi", pass)
         v.submitWifi()
         advanceUntilIdle()
+    }
+
+    // ── Retiring wizard keys ─────────────────────────────────────────────────
+
+    @Test fun aRerunRetiresTheEarlierWizardKeyAndNothingElse() = runTest {
+        // Run 1 pairs and is then abandoned without cleanup (the app was killed): its key stays recorded.
+        val first = atWifiWithExistingWallet()
+        pair(first)
+        first.back() // stops its hello listener, as a dead process would; the key stays recorded
+        assertTrue(ports.revoked.isEmpty())
+        // Run 2: a new key. "hand-minted" was never recorded by any wizard run.
+        ports.tokenId = "tid-2"
+        clockSeconds += 60
+        val second = atWifiWithExistingWallet()
+        pair(second)
+        ports.flow.emit(TerminalLink("Counter 1", "fb-secret", "1.0.7"))
+        advanceUntilIdle()
+        assertEquals(WizardStep.DONE, second.state.value.step)
+        assertEquals(listOf("tid-1"), ports.revoked)
+        assertFalse("hand-minted" in ports.revoked)
+        assertFalse("tid-2" in ports.revoked)
+        assertEquals(listOf("tid-2"), store.wizardTokens().map { it.tokenId })
+    }
+
+    @Test fun anotherAccountsWizardKeyIsLeftAlone() = runTest {
+        store.recordWizardToken(WizardTokenRef(OTHER_ADDR, "other-acct-key"))
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        ports.flow.emit(TerminalLink("Counter 1", "fb-secret", "1.0.7"))
+        advanceUntilIdle()
+        assertTrue(ports.revoked.isEmpty())
+    }
+
+    @Test fun leavingBeforeHelloRetiresTheRunsKey() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        v.finish()
+        advanceUntilIdle()
+        assertEquals(listOf("tid-1"), ports.revoked)
+        assertTrue(store.wizardTokens().isEmpty())
+    }
+
+    @Test fun leavingAfterHelloKeepsTheRunsKey() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        ports.flow.emit(TerminalLink("Counter 1", "fb-secret", "1.0.7"))
+        advanceUntilIdle()
+        v.finish()
+        advanceUntilIdle()
+        assertTrue(ports.revoked.isEmpty())
+    }
+
+    @Test fun aFailingRevokeDoesNotStopTheWizardAndIsRetriedNextRun() = runTest {
+        val first = atWifiWithExistingWallet()
+        pair(first)
+        first.back()
+        ports.tokenId = "tid-2"
+        clockSeconds += 60
+        ports.revokeFails = true
+        val second = atWifiWithExistingWallet()
+        pair(second)
+        ports.flow.emit(TerminalLink("Counter 1", "fb-secret", "1.0.7"))
+        advanceUntilIdle()
+        assertEquals(WizardStep.DONE, second.state.value.step)
+        assertTrue(ports.revoked.isEmpty())
+        // The failed key is still recorded, so it is not reported as retired and a later run tries again.
+        assertEquals(setOf("tid-1", "tid-2"), store.wizardTokens().map { it.tokenId }.toSet())
     }
 
     // ── Pair: token ──────────────────────────────────────────────────────────

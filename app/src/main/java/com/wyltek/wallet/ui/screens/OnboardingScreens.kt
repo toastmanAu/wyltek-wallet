@@ -3,6 +3,7 @@ package com.wyltek.wallet.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.util.Log
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
@@ -72,6 +73,7 @@ fun OnboardingScreen(
                     store = FeedbackStore(SecureKeyValueBlobs(app)),
                     ports = AppOnboardingPorts(app, walletViewModel::readMainnetTip),
                     flags = SharedPrefsWizardFlags(app),
+                    log = { Log.w("Onboarding", it) },
                 )
             }
         }

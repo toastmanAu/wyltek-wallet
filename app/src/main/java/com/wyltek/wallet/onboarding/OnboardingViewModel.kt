@@ -21,6 +21,7 @@ import com.wyltek.wallet.core.native.TokenSpec
 import com.wyltek.wallet.feedback.FeedbackStore
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
+import com.wyltek.wallet.feedback.WizardTokenRef
 import com.wyltek.wallet.feedback.profileValid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,6 +31,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -38,6 +40,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Everything the wizard needs from outside the JVM: the phone's gateway, chain and token minting. */
@@ -48,6 +52,8 @@ interface OnboardingPorts {
     /** SHA-256 of this phone's TLS public key, 64 lowercase hex. */
     suspend fun tlsPinHex(): String
     suspend fun mint(spec: TokenSpec): MintedToken
+    /** Revokes a registered pairing key (the same registry revoke the Agent screen uses). May throw. */
+    suspend fun revoke(tokenId: String)
     /** The CKB main-network tip, or null when it cannot be read from a main-network node. */
     suspend fun mainnetTip(): Long?
     /** Accepted terminal hellos (replay = 1). */
@@ -219,6 +225,8 @@ class OnboardingViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Wall-clock seconds; the pairing key's expiry is taken from it, which makes each run's key id unique. */
     private val nowUnixSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    /** Diagnostics for a failed key retirement; never given the key, only its id. */
+    private val log: (String) -> Unit = {},
 ) : ViewModel() {
     private val runScope: CoroutineScope by lazy { scope ?: viewModelScope }
 
@@ -238,6 +246,11 @@ class OnboardingViewModel(
     private var stallJob: Job? = null
 
     private var minted: MintedToken? = null
+    /** True once the terminal for this run said hello: from then on the run's key belongs to that terminal. */
+    private var helloSeen = false
+    /** Retiring keys must outlive the view model's own scope, which is cancelled when it is cleared. */
+    private val retireLock = Mutex()
+    private val retireScope = CoroutineScope(SupervisorJob() + io)
     private var helloBaselineTaken = false
     /** The hello already in the replay cache when Pair was first reached; compared by identity, never by value. */
     private var helloBaseline: TerminalLink? = null
@@ -452,6 +465,8 @@ class OnboardingViewModel(
     private fun clearSecrets() {
         pairJob?.cancel()
         helloJob?.cancel()
+        // Left before the terminal said hello: nobody holds this run's key, so retire it.
+        minted?.takeIf { !helloSeen }?.let { retireKey(it.tokenId) }
         minted = null
         _state.update { it.copy(wifi = WifiCreds("", ""), qr = null, busy = false) }
     }
@@ -500,6 +515,10 @@ class OnboardingViewModel(
         val saved = withContext(io) {
             try { store.savePairingTokenId(token.tokenId); true } catch (e: Exception) { false }
         }
+        // Marks the key as wizard-minted so a later run can retire it. Not fatal: this run still retires its own key.
+        withContext(io) {
+            try { store.recordWizardToken(WizardTokenRef(address, token.tokenId)) } catch (e: Exception) { log("wizard key not recorded") }
+        }
         if (!saved) return failPair("The pairing key could not be saved on this phone. Try again.")
         // Taken only now: a hello the old terminal sends during the mint window is not this terminal (M1).
         if (!helloBaselineTaken) {
@@ -541,9 +560,38 @@ class OnboardingViewModel(
     private fun onHello(link: TerminalLink) {
         if (_state.value.step != WizardStep.PAIR) return
         helloJob = null
+        helloSeen = true
+        val own = minted?.tokenId
+        val account = eligible?.addresses?.firstOrNull()?.bech32m
         flags.setSetupInProgress(false)
         clearSecrets()
+        // The new terminal owns its key; every earlier wizard key for this shop wallet is now dead weight.
+        if (own != null && account != null) retireEarlierKeys(account, own)
         _state.update { it.copy(step = WizardStep.DONE, terminalLabel = link.label, terminalFw = link.fw, error = null) }
+    }
+
+    /** Revokes one key off the main thread. A failure is logged (id only) and leaves the record, so it is retried later. */
+    private fun retireKey(tokenId: String) {
+        retireScope.launch { revokeAndForget(tokenId) }
+    }
+
+    private fun retireEarlierKeys(account: String, keep: String) {
+        retireScope.launch {
+            val earlier = try { store.wizardTokens() } catch (e: Exception) { emptyList() }
+            earlier.filter { it.account == account && it.tokenId != keep }.forEach { revokeAndForget(it.tokenId) }
+        }
+    }
+
+    private suspend fun revokeAndForget(tokenId: String) = retireLock.withLock {
+        try {
+            ports.revoke(tokenId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("wizard key ${tokenId.take(8)} not revoked: ${e.javaClass.simpleName}")
+            return@withLock
+        }
+        try { store.forgetWizardToken(tokenId) } catch (e: Exception) { log("wizard key record not cleared") }
     }
 
     /** Runs [block]; any failure other than cancellation reads as null. Exception text is never shown or logged. */
@@ -600,6 +648,8 @@ class AppOnboardingPorts(
     override suspend fun tlsPinHex(): String = withContext(Dispatchers.IO) { AgentTls.pinHex(gateway.loadTls().keyStore) }
 
     override suspend fun mint(spec: TokenSpec): MintedToken = gateway.tokenService.mint(spec)
+
+    override suspend fun revoke(tokenId: String) = gateway.tokenService.revoke(tokenId)
 
     override suspend fun mainnetTip(): Long? = readMainnetTip()
 
