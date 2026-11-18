@@ -249,8 +249,13 @@ class OnboardingViewModel(
     /** True once the terminal for this run said hello: from then on the run's key belongs to that terminal. */
     private var helloSeen = false
     /** Retiring keys must outlive the view model's own scope, which is cancelled when it is cleared. */
+    /**
+     * Guards [left], [minted], [pairingIdReplaced] and [priorPairingId] so that leaving and a mint completing see one
+     * consistent state: exactly one of them revokes a key (clearSecrets sees [minted], or the mint sees [left]).
+     */
+    private val stateLock = Any()
     /** Set when the wizard is left before the hello; a mint still in flight then revokes its own key. */
-    @Volatile private var left = false
+    private var left = false
     /** The saved pairing id before this run replaced it (null = there was none), and whether this run saved one. */
     private var priorPairingId: String? = null
     private var pairingIdReplaced = false
@@ -471,11 +476,17 @@ class OnboardingViewModel(
         pairJob?.cancel()
         helloJob?.cancel()
         // Left before the terminal said hello: nobody holds this run's key, so retire it.
-        if (!helloSeen) {
-            left = true
-            minted?.let { retireKey(it.tokenId, restorePairing = pairingIdReplaced) }
+        var retire: MintedToken? = null
+        var restore: Restore? = null
+        synchronized(stateLock) {
+            if (!helloSeen) {
+                left = true
+                retire = minted
+                if (pairingIdReplaced) restore = Restore(priorPairingId)
+            }
+            minted = null
         }
-        minted = null
+        retire?.let { retireKey(it.tokenId, restore) }
         _state.update { it.copy(wifi = WifiCreds("", ""), qr = null, busy = false) }
     }
 
@@ -518,19 +529,31 @@ class OnboardingViewModel(
                 if (fresh != null && fresh.tokenId.isNotBlank()) {
                     // Recorded here, before this block can end: a cancelled caller must not strand a registered key.
                     try { store.recordWizardToken(WizardTokenRef(address, fresh.tokenId)) } catch (e: Exception) { log("wizard key not recorded") }
-                    if (left) revokeAndForget(fresh.tokenId) else { minted = fresh; helloSeen = false }
+                    val abandoned = synchronized(stateLock) {
+                        if (!left) {
+                            minted = fresh; helloSeen = false
+                            pairingIdReplaced = false; priorPairingId = null
+                        }
+                        left
+                    }
+                    if (abandoned) revokeAndForget(fresh.tokenId)
                 }
                 fresh
             } ?: return failPair("The terminal's pairing key could not be created. Try again.")
-            if (left) return
+            if (synchronized(stateLock) { left }) return
             if (m.tokenId.isBlank()) return failPair("The pairing key came back without an ID, so it cannot be used. Try again.")
             m
         }
         // The terminal routes answer only the token whose id is saved here; this replaces any earlier pairing.
         val saved = withContext(io) {
             try {
-                if (!pairingIdReplaced) { priorPairingId = store.pairingTokenId(); pairingIdReplaced = true }
-                store.savePairingTokenId(token.tokenId); true
+                val replaced = synchronized(stateLock) { pairingIdReplaced }
+                if (replaced) store.savePairingTokenId(token.tokenId)
+                else {
+                    val before = store.swapPairingTokenId(token.tokenId)
+                    synchronized(stateLock) { priorPairingId = before; pairingIdReplaced = true }
+                }
+                true
             } catch (e: Exception) { false }
         }
         if (!saved) return failPair("The pairing key could not be saved on this phone. Try again.")
@@ -585,12 +608,13 @@ class OnboardingViewModel(
     }
 
     /** Revokes one key off the main thread. A failure is logged (id only) and leaves the record, so it is retried later. */
-    private fun retireKey(tokenId: String, restorePairing: Boolean = false) {
-        // Put the saved pairing id back first: the terminal paired with the earlier key must stay accepted.
-        val prior = priorPairingId
+    private class Restore(val prior: String?)
+
+    private fun retireKey(tokenId: String, restore: Restore? = null) {
         retireScope.launch {
-            if (restorePairing) {
-                try { if (prior != null) store.savePairingTokenId(prior) else store.clearPairingTokenId() }
+            // Compare-and-set: a newer run's saved id is left alone; only this run's own id is put back.
+            if (restore != null) {
+                try { store.restorePairingTokenIdIf(tokenId, restore.prior) }
                 catch (e: Exception) { log("pairing id not restored: ${e.javaClass.simpleName}") }
             }
             revokeAndForget(tokenId)

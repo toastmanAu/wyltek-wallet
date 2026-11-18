@@ -239,6 +239,17 @@ class OnboardingViewModelTest {
         assertEquals("tid-A", store.pairingTokenId())
     }
 
+    @Test fun aLateRestoreNeverOverwritesANewerRunsPairingId() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertEquals("tid-1", store.pairingTokenId())
+        v.finish() // the restore is queued on the retire scope but has not run yet
+        store.savePairingTokenId("tid-B2") // a quick re-entry: run 2 saves its own key's id first
+        advanceUntilIdle()
+        assertEquals("tid-B2", store.pairingTokenId())
+        assertEquals(listOf("tid-1"), ports.revoked)
+    }
+
     @Test fun abandoningAFirstRunClearsThePairingId() = runTest {
         val v = atWifiWithExistingWallet()
         pair(v)

@@ -64,6 +64,8 @@ private const val KEY_SYNCED: String = "feedback.profile_synced"
 private const val KEY_PAIRING_TOKEN_ID: String = "feedback.pairing_token_id"
 /** Process-wide: the list is read-modified-written by different view models (a previous run may still be retiring). */
 private val WIZARD_TOKENS_LOCK = Any()
+/** Process-wide: one wizard run may be restoring the pairing id while the next one saves its own. */
+private val PAIRING_ID_LOCK = Any()
 private const val KEY_WIZARD_TOKENS: String = "feedback.wizard_tokens"
 
 /** A pairing key the setup wizard minted: the shop account's address and the key's id (never the secret). */
@@ -102,8 +104,24 @@ class FeedbackStore(private val blobs: KeyValueBlobs) {
 
     /** Id (not the secret) of the pairing token the setup wizard minted; the terminal routes accept only that token. */
     fun pairingTokenId(): String? = try { blobs.load(KEY_PAIRING_TOKEN_ID) } catch (_: Exception) { null }
-    fun savePairingTokenId(id: String) = blobs.store(KEY_PAIRING_TOKEN_ID, id)
-    fun clearPairingTokenId() = blobs.delete(KEY_PAIRING_TOKEN_ID)
+    fun savePairingTokenId(id: String) = synchronized(PAIRING_ID_LOCK) { blobs.store(KEY_PAIRING_TOKEN_ID, id) }
+
+    /** Saves [id] and returns the id it replaced (null = none), as one step. */
+    fun swapPairingTokenId(id: String): String? = synchronized(PAIRING_ID_LOCK) {
+        val before = pairingTokenId()
+        blobs.store(KEY_PAIRING_TOKEN_ID, id)
+        before
+    }
+
+    /**
+     * Compare-and-set for an abandoned run: puts [prior] back (or clears the id when it is null) ONLY if the stored id
+     * is still [expected], this run's own key. A newer run's id is never overwritten. True when it wrote.
+     */
+    fun restorePairingTokenIdIf(expected: String, prior: String?): Boolean = synchronized(PAIRING_ID_LOCK) {
+        if (pairingTokenId() != expected) return@synchronized false
+        if (prior != null) blobs.store(KEY_PAIRING_TOKEN_ID, prior) else blobs.delete(KEY_PAIRING_TOKEN_ID)
+        true
+    }
 
     /**
      * The marker for "minted by the setup wizard": the registry has no such field, so the wizard records each key's
