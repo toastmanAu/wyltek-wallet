@@ -249,6 +249,11 @@ class OnboardingViewModel(
     /** True once the terminal for this run said hello: from then on the run's key belongs to that terminal. */
     private var helloSeen = false
     /** Retiring keys must outlive the view model's own scope, which is cancelled when it is cleared. */
+    /** Set when the wizard is left before the hello; a mint still in flight then revokes its own key. */
+    @Volatile private var left = false
+    /** The saved pairing id before this run replaced it (null = there was none), and whether this run saved one. */
+    private var priorPairingId: String? = null
+    private var pairingIdReplaced = false
     private val retireLock = Mutex()
     private val retireScope = CoroutineScope(SupervisorJob() + io)
     private var helloBaselineTaken = false
@@ -466,7 +471,10 @@ class OnboardingViewModel(
         pairJob?.cancel()
         helloJob?.cancel()
         // Left before the terminal said hello: nobody holds this run's key, so retire it.
-        minted?.takeIf { !helloSeen }?.let { retireKey(it.tokenId) }
+        if (!helloSeen) {
+            left = true
+            minted?.let { retireKey(it.tokenId, restorePairing = pairingIdReplaced) }
+        }
         minted = null
         _state.update { it.copy(wifi = WifiCreds("", ""), qr = null, busy = false) }
     }
@@ -506,18 +514,24 @@ class OnboardingViewModel(
         val token = minted ?: run {
             // Not cancellable: a Back during the mint must not leave a registered token we no longer hold (M3).
             val m = withContext(NonCancellable + io) {
-                guarded { ports.mint(wizardTokenSpec(address, nowUnixSeconds())) }?.also { if (it.tokenId.isNotBlank()) minted = it }
+                val fresh = guarded { ports.mint(wizardTokenSpec(address, nowUnixSeconds())) }
+                if (fresh != null && fresh.tokenId.isNotBlank()) {
+                    // Recorded here, before this block can end: a cancelled caller must not strand a registered key.
+                    try { store.recordWizardToken(WizardTokenRef(address, fresh.tokenId)) } catch (e: Exception) { log("wizard key not recorded") }
+                    if (left) revokeAndForget(fresh.tokenId) else { minted = fresh; helloSeen = false }
+                }
+                fresh
             } ?: return failPair("The terminal's pairing key could not be created. Try again.")
+            if (left) return
             if (m.tokenId.isBlank()) return failPair("The pairing key came back without an ID, so it cannot be used. Try again.")
             m
         }
         // The terminal routes answer only the token whose id is saved here; this replaces any earlier pairing.
         val saved = withContext(io) {
-            try { store.savePairingTokenId(token.tokenId); true } catch (e: Exception) { false }
-        }
-        // Marks the key as wizard-minted so a later run can retire it. Not fatal: this run still retires its own key.
-        withContext(io) {
-            try { store.recordWizardToken(WizardTokenRef(address, token.tokenId)) } catch (e: Exception) { log("wizard key not recorded") }
+            try {
+                if (!pairingIdReplaced) { priorPairingId = store.pairingTokenId(); pairingIdReplaced = true }
+                store.savePairingTokenId(token.tokenId); true
+            } catch (e: Exception) { false }
         }
         if (!saved) return failPair("The pairing key could not be saved on this phone. Try again.")
         // Taken only now: a hello the old terminal sends during the mint window is not this terminal (M1).
@@ -571,8 +585,16 @@ class OnboardingViewModel(
     }
 
     /** Revokes one key off the main thread. A failure is logged (id only) and leaves the record, so it is retried later. */
-    private fun retireKey(tokenId: String) {
-        retireScope.launch { revokeAndForget(tokenId) }
+    private fun retireKey(tokenId: String, restorePairing: Boolean = false) {
+        // Put the saved pairing id back first: the terminal paired with the earlier key must stay accepted.
+        val prior = priorPairingId
+        retireScope.launch {
+            if (restorePairing) {
+                try { if (prior != null) store.savePairingTokenId(prior) else store.clearPairingTokenId() }
+                catch (e: Exception) { log("pairing id not restored: ${e.javaClass.simpleName}") }
+            }
+            revokeAndForget(tokenId)
+        }
     }
 
     private fun retireEarlierKeys(account: String, keep: String) {

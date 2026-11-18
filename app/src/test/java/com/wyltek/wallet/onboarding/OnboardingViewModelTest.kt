@@ -210,6 +210,55 @@ class OnboardingViewModelTest {
         assertEquals(setOf("tid-1", "tid-2"), store.wizardTokens().map { it.tokenId }.toSet())
     }
 
+    @Test fun leavingWhileTheMintIsInFlightRevokesTheKeyWhenItArrives() = runTest {
+        val v = atWifiWithExistingWallet()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ports.mintGate = gate
+        pair(v)
+        assertEquals(1, ports.minted.size)
+        v.finish()
+        advanceUntilIdle()
+        assertTrue(ports.revoked.isEmpty())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("tid-1"), ports.revoked)
+        assertTrue(store.wizardTokens().isEmpty())
+        assertNull(store.pairingTokenId())
+    }
+
+    @Test fun abandoningARerunBeforeHelloRestoresTheEarlierPairingId() = runTest {
+        store.savePairingTokenId("tid-A")
+        store.recordWizardToken(WizardTokenRef(ADDR, "tid-A"))
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertEquals("tid-B", store.pairingTokenId())
+        v.finish()
+        advanceUntilIdle()
+        assertEquals(listOf("tid-B"), ports.revoked)
+        assertEquals("tid-A", store.pairingTokenId())
+    }
+
+    @Test fun abandoningAFirstRunClearsThePairingId() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertEquals("tid-1", store.pairingTokenId())
+        v.finish()
+        advanceUntilIdle()
+        assertNull(store.pairingTokenId())
+    }
+
+    @Test fun aFailingRevokeOnLeaveClosesCleanlyAndKeepsTheRecord() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        ports.revokeFails = true
+        v.finish()
+        advanceUntilIdle()
+        assertTrue(ports.revoked.isEmpty())
+        assertEquals(listOf("tid-1"), store.wizardTokens().map { it.tokenId })
+        assertFalse(v.holdsPairingKey)
+    }
+
     // ── Pair: token ──────────────────────────────────────────────────────────
 
     @Test fun reachingPairMintsExactlyOneWizardToken() = runTest {

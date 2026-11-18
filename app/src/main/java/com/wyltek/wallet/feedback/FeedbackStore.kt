@@ -62,6 +62,8 @@ private const val KEY_DRAFT_UNREADABLE: String = "feedback.draft.unreadable"
 private const val KEY_LAST: String = "feedback.last"
 private const val KEY_SYNCED: String = "feedback.profile_synced"
 private const val KEY_PAIRING_TOKEN_ID: String = "feedback.pairing_token_id"
+/** Process-wide: the list is read-modified-written by different view models (a previous run may still be retiring). */
+private val WIZARD_TOKENS_LOCK = Any()
 private const val KEY_WIZARD_TOKENS: String = "feedback.wizard_tokens"
 
 /** A pairing key the setup wizard minted: the shop account's address and the key's id (never the secret). */
@@ -101,17 +103,20 @@ class FeedbackStore(private val blobs: KeyValueBlobs) {
     /** Id (not the secret) of the pairing token the setup wizard minted; the terminal routes accept only that token. */
     fun pairingTokenId(): String? = try { blobs.load(KEY_PAIRING_TOKEN_ID) } catch (_: Exception) { null }
     fun savePairingTokenId(id: String) = blobs.store(KEY_PAIRING_TOKEN_ID, id)
+    fun clearPairingTokenId() = blobs.delete(KEY_PAIRING_TOKEN_ID)
 
     /**
      * The marker for "minted by the setup wizard": the registry has no such field, so the wizard records each key's
      * id here. Keys the owner mints by hand on the Agent screen are never in this list. Reads never throw.
      */
     fun wizardTokens(): List<WizardTokenRef> = read<List<WizardTokenRef>>(KEY_WIZARD_TOKENS) ?: emptyList()
-    fun recordWizardToken(ref: WizardTokenRef) {
+    fun recordWizardToken(ref: WizardTokenRef) = synchronized(WIZARD_TOKENS_LOCK) {
         val all = wizardTokens()
         if (all.none { it.tokenId == ref.tokenId }) write(KEY_WIZARD_TOKENS, all + ref)
     }
-    fun forgetWizardToken(tokenId: String) = write(KEY_WIZARD_TOKENS, wizardTokens().filter { it.tokenId != tokenId })
+    fun forgetWizardToken(tokenId: String) = synchronized(WIZARD_TOKENS_LOCK) {
+        write(KEY_WIZARD_TOKENS, wizardTokens().filter { it.tokenId != tokenId })
+    }
 
     /** A corrupt, wrong-shaped or incomplete blob reads as absent; reading never throws. */
     private inline fun <reified T> read(key: String): T? {
