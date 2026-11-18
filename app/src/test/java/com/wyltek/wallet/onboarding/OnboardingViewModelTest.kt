@@ -39,9 +39,12 @@ private const val SECRET_TOKEN = "En0KE2JpcmQtc2VjcmV0LXRva2VuLXZhbHVl"
 private class MemBlobs : KeyValueBlobs {
     val map: MutableMap<String, String> = mutableMapOf()
     var failStoreOf: String? = null
+    /** Runs inside store(), before the value lands: lets a test act while a write is in flight. */
+    var duringStore: ((String) -> Unit)? = null
     override fun load(key: String): String? = map[key]
     override fun store(key: String, value: String) {
         if (key == failStoreOf) throw IllegalStateException("keystore unavailable")
+        duringStore?.invoke(key)
         map[key] = value
     }
     override fun delete(key: String) { map.remove(key) }
@@ -248,6 +251,17 @@ class OnboardingViewModelTest {
         advanceUntilIdle()
         assertEquals("tid-B2", store.pairingTokenId())
         assertEquals(listOf("tid-1"), ports.revoked)
+    }
+
+    @Test fun leavingWhileThePairingIdSwapIsInFlightStillRestoresIt() = runTest {
+        store.savePairingTokenId("tid-A")
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        blobs.duringStore = { key -> if (key == "feedback.pairing_token_id" && blobs.map[key] == "tid-A") { blobs.duringStore = null; v.finish() } }
+        pair(v)
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(listOf("tid-B"), ports.revoked)
     }
 
     @Test fun abandoningAFirstRunClearsThePairingId() = runTest {
