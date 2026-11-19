@@ -369,8 +369,11 @@ private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -
                 } else {
                     Text("Hold this code up to the terminal's scanner.", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                 }
-                Box(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().background(Color.White), contentAlignment = Alignment.Center) {
                     QrCodeImage(content = content, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                }
+                if (!s.splitQr || s.splitPage == 0) {
+                    Text("Wi-Fi: ${s.wifi.ssid}", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                 }
                 if (s.splitQr) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
