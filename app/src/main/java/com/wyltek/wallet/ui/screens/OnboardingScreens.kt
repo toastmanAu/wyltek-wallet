@@ -293,7 +293,24 @@ private fun WifiNetworkPicker(ssid: String, onPick: (String) -> Unit) {
         granted = it
         if (it) refresh(scan = true)
     }
+    // Ask once on arrival; a refusal leaves the manual field and an "Allow" button.
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!granted && !asked) { asked = true; launcher.launch(WifiScanner.requiredPermission()) }
+    }
     LaunchedEffect(granted) { if (granted) refresh(scan = true) }
+    // startScan() finishes in the background: re-read the list when Android says fresh results are in.
+    DisposableEffect(granted) {
+        if (!granted) return@DisposableEffect onDispose {}
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) { refresh(scan = false) }
+        }
+        ContextCompat.registerReceiver(
+            context, receiver, android.content.IntentFilter(android.net.wifi.WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose { context.unregisterReceiver(receiver) }
+    }
 
     if (!granted || !locationOk) {
         Text(
@@ -301,7 +318,7 @@ private fun WifiNetworkPicker(ssid: String, onPick: (String) -> Unit) {
             else "Turn on location services to list the Wi-Fi networks near you (Android needs it to scan). You can also type the name.",
             style = MaterialTheme.typography.bodyMedium, color = TextSecondary
         )
-        if (!granted) TextButton(onClick = { launcher.launch(WifiScanner.requiredPermission()) }) { Text("Ask again", color = NeonCyan) }
+        if (!granted) TextButton(onClick = { launcher.launch(WifiScanner.requiredPermission()) }) { Text("Allow", color = NeonCyan) }
         WizardField("Network name", ssid, null) { onPick(it) }
         return
     }
