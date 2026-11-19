@@ -13,6 +13,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,6 +50,12 @@ import com.wyltek.wallet.onboarding.OnboardingViewModel
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
 import com.wyltek.wallet.onboarding.WizardEntry
 import com.wyltek.wallet.onboarding.WizardStep
+import com.wyltek.wallet.onboarding.WifiChoice
+import com.wyltek.wallet.onboarding.WifiScanner
+import com.wyltek.wallet.onboarding.manualEntryOffered
+import com.wyltek.wallet.onboarding.preselectedSsid
+import com.wyltek.wallet.onboarding.selectJoinableNetworks
+import com.wyltek.wallet.onboarding.signalBars
 import com.wyltek.wallet.onboarding.groupsOfFour
 import com.wyltek.wallet.onboarding.pendingBelongsToMode
 import com.wyltek.wallet.ui.components.QrCodeImage
@@ -262,6 +271,69 @@ private fun DetailsStep(s: OnboardingUiState, onEdit: (String, String, String) -
     }
 }
 
+/** Rows of nearby networks the terminal can join, with "Enter network name" as the last row and the fallback. */
+@Composable
+private fun WifiNetworkPicker(ssid: String, onPick: (String) -> Unit) {
+    val context = LocalContext.current
+    var granted by remember { mutableStateOf(WifiScanner.hasPermission(context)) }
+    var choices by remember { mutableStateOf<List<WifiChoice>>(emptyList()) }
+    var manual by remember { mutableStateOf(false) }
+    var preselected by remember { mutableStateOf(false) }
+    val locationOk = WifiScanner.locationServicesOk(context)
+    fun refresh(scan: Boolean) {
+        if (scan) WifiScanner.requestScan(context) // false = throttled; the cached results below still show
+        val list = selectJoinableNetworks(WifiScanner.results(context))
+        choices = list
+        if (!preselected && ssid.isEmpty()) {
+            preselected = true
+            preselectedSsid(list, WifiScanner.currentSsid(context))?.let(onPick)
+        }
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = it
+        if (it) refresh(scan = true)
+    }
+    LaunchedEffect(granted) { if (granted) refresh(scan = true) }
+
+    if (!granted || !locationOk) {
+        Text(
+            if (!granted) "Allow Wi-Fi access to list the Wi-Fi networks near you. You can also type the name."
+            else "Turn on location services to list the Wi-Fi networks near you (Android needs it to scan). You can also type the name.",
+            style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+        )
+        if (!granted) TextButton(onClick = { launcher.launch(WifiScanner.requiredPermission()) }) { Text("Ask again", color = NeonCyan) }
+        WizardField("Network name", ssid, null) { onPick(it) }
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Networks near you (2.4 GHz)", style = MaterialTheme.typography.labelLarge, color = TextSecondary, modifier = Modifier.weight(1f))
+            TextButton(onClick = { refresh(scan = true) }) { Text("Scan again", color = NeonCyan) }
+        }
+        choices.forEach { c ->
+            val selected = !manual && c.ssid == ssid
+            Row(
+                Modifier.fillMaxWidth().clickable { manual = false; onPick(c.ssid) }
+                    .background(if (selected) DarkSurface else Color.Transparent).padding(vertical = 12.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(c.ssid, color = if (selected) NeonCyan else TextPrimary, modifier = Modifier.weight(1f))
+                if (c.secured) Icon(Icons.Filled.Lock, contentDescription = "Secured", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("▂▄▆█".take(signalBars(c.level)).padEnd(4, '·'), color = TextSecondary, fontFamily = FontFamily.Monospace)
+            }
+        }
+        if (manualEntryOffered(choices)) {
+            Text("No joinable 2.4 GHz networks found. Scan again or type the name.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Row(
+            Modifier.fillMaxWidth().clickable { manual = true }.padding(vertical = 12.dp, horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) { Text("Enter network name", color = if (manual) NeonCyan else TextPrimary) }
+        if (manual || manualEntryOffered(choices)) WizardField("Network name", ssid, null) { onPick(it) }
+    }
+}
+
 @Composable
 private fun WifiStep(s: OnboardingUiState, onEdit: (String, String) -> Unit, onContinue: () -> Unit, onBack: () -> Unit) {
     SecureWindowEffect() // the Show toggle puts the password on screen
@@ -274,7 +346,7 @@ private fun WifiStep(s: OnboardingUiState, onEdit: (String, String) -> Unit, onC
             "The terminal joins this network to reach this phone. The password stays on this phone only until the terminal is paired.",
             style = MaterialTheme.typography.bodyMedium, color = TextSecondary
         )
-        WizardField("Network name", s.wifi.ssid, null) { onEdit(it, s.wifi.password) }
+        WifiNetworkPicker(ssid = s.wifi.ssid, onPick = { onEdit(it, s.wifi.password) })
         OutlinedTextField(
             value = s.wifi.password,
             onValueChange = { onEdit(s.wifi.ssid, it) },
