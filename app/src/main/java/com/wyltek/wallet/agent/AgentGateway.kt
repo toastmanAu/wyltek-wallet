@@ -7,6 +7,7 @@ import com.wyltek.wallet.agent.relay.RelayPairing
 import com.wyltek.wallet.agent.server.AgentTls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -38,6 +39,12 @@ import com.wyltek.wallet.agent.server.firstAddressOfBoundAccount
 import com.wyltek.wallet.agent.server.merchantProfileReply
 import com.wyltek.wallet.agent.server.terminalIdToKeep
 import com.wyltek.wallet.agent.server.terminalTokenAllowed
+import com.wyltek.wallet.agent.server.TerminalNetworkResult
+import com.wyltek.wallet.agent.server.chainReadNetworkOk
+import com.wyltek.wallet.agent.server.effectiveAccount
+import com.wyltek.wallet.agent.server.effectiveAccountFor
+import com.wyltek.wallet.agent.server.networkSwitchNote
+import com.wyltek.wallet.agent.server.terminalExecutionAccount
 import com.wyltek.wallet.prepaid.RoomVoucherStore
 import com.wyltek.wallet.prepaid.StaffKeyService
 import com.wyltek.wallet.prepaid.VoucherService
@@ -71,6 +78,7 @@ class AgentGateway(context: Context) : AgentDispatchPort {
     /**
      * One repository per network, pinned to that network's node. Every request a token makes is served on
      * the network of the account the token is bound to, never the app-wide one (pilot stage 3, A6 fix C1).
+     * The one exception is [servedAccount]: a paired terminal follows the Vault from mainnet to testnet.
      */
     private val networkRepositories = java.util.concurrent.ConcurrentHashMap<NetworkType, WalletRepository>()
     private fun repositoryFor(network: NetworkType): WalletRepository =
@@ -78,6 +86,14 @@ class AgentGateway(context: Context) : AgentDispatchPort {
 
     private fun accountByAddress(addr: String): WalletAccount? =
         repository.getAllAccounts().firstOrNull { a -> a.addresses.any { it.bech32m == addr } }
+
+    /**
+     * The account an AUTHORISED request is served on. Authorisation itself is always against the bound account.
+     * Only the wizard's pairing token can differ from [bound], and only mainnet -> testnet twin (see [effectiveAccount]).
+     */
+    private fun servedAccount(tokenId: String, bound: WalletAccount): WalletAccount =
+        if (tokenId == feedbackStore.pairingTokenId()) effectiveAccount(bound, repository.getAllAccounts(), repository.getCurrentNetwork())
+        else bound
     internal val keyStore = AgentKeyStore(secure, repository.getStrongBoxManager())
     private val db = AgentDatabaseFactory.open(app, secure.sqlcipherPassphrase())
     private val ledger = AgentLedger(db)
@@ -122,11 +138,20 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         messaging = object : MessagingSender {
             override suspend fun send(account: WalletAccount, to: String, amount: Long, action: String?): WalletResult<String> =
                 CempMessagingSender(repositoryFor(account.network)).send(account, to, amount, action)
+        },
+        // A paired terminal's intent runs on the account it is served on, and only to a recipient written for that
+        // account's network (refused otherwise, before anything is reserved or signed). Other tokens: unchanged.
+        executionAccount = { tokenId, bound, intent ->
+            if (tokenId != feedbackStore.pairingTokenId()) bound
+            else terminalExecutionAccount(bound, servedAccount(tokenId, bound), intent.op, intent.to)
         }
     )
 
     private val proxyRouter = TokenNetworkRouter(
-        boundAccount = { token -> db.agentDao().tokenByString(token)?.takeIf { !it.revoked }?.let { accountByAddress(it.account) } },
+        servedAccount = { token ->
+            db.agentDao().tokenByString(token)?.takeIf { !it.revoked }
+                ?.let { reg -> accountByAddress(reg.account)?.let { servedAccount(reg.tokenId, it) } }
+        },
         nodeFor = { network -> repositoryFor(network) },
     )
 
@@ -261,13 +286,18 @@ class AgentGateway(context: Context) : AgentDispatchPort {
      * of standing up its own indexer. Reads only; the token check here is a PRESENCE check
      * (registered + not revoked), not a full biscuit spend-authorization — nothing is spent.
      */
-    override suspend fun proxyChainRead(token: String, method: String, rawBody: String): ChainProxyResult {
+    override suspend fun proxyChainRead(token: String, method: String, rawBody: String): ChainProxyResult =
+        proxyChainRead(token, method, rawBody, null)
+
+    override suspend fun proxyChainRead(token: String, method: String, rawBody: String, terminalNetwork: String?): ChainProxyResult {
         val entry = db.agentDao().tokenByString(token)
         if (entry == null || entry.revoked) return ChainProxyResult.BadToken
         if (method != "get_cells_capacity" && method != "get_transactions") return ChainProxyResult.BadMethod
-        // The node of the token's bound account's network; a token whose account is gone is refused.
-        val bound = proxyRouter.forToken(token) ?: return ChainProxyResult.BadToken
-        val nodeUrl = bound.activeNodeUrl() ?: return ChainProxyResult.Upstream("no active node")
+        val bound = accountByAddress(entry.account) ?: return ChainProxyResult.BadToken
+        // Decided ONCE: the network that is checked against the terminal's claim is the network that is read.
+        val servedNetwork = servedAccount(entry.tokenId, bound).network
+        if (!chainReadNetworkOk(terminalNetwork, bound.network, servedNetwork)) return ChainProxyResult.WrongNetwork
+        val nodeUrl = repositoryFor(servedNetwork).activeNodeUrl() ?: return ChainProxyResult.Upstream("no active node")
         return withContext(Dispatchers.IO) {
             try {
                 OkHttpClient().newCall(
@@ -426,6 +456,41 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         // Only the profile of the wallet this token is bound to (final review item 4).
         return merchantProfileReply(feedbackStore.profile(), firstAddressOfBoundAccount(reg.account, repository.getAllAccounts()))
     }
+
+    override suspend fun terminalNetwork(token: String, sourceIp: String, nowUnix: Long): TerminalNetworkResult {
+        val reg = terminalAuth(token) ?: return TerminalNetworkResult.BadToken
+        val served = effectiveAccountFor(reg.account, repository.getAllAccounts(), repository.getCurrentNetwork())
+            ?: return TerminalNetworkResult.BadToken
+        return TerminalNetworkResult.Ok(served.network)
+    }
+
+    /** The address the terminal pairing token is bound to; null when no terminal is paired (or its key is revoked). */
+    suspend fun pairedTerminalAccount(): String? {
+        val id = feedbackStore.pairingTokenId() ?: return null
+        return tokenService.list().firstOrNull { it.tokenId == id && !it.revoked }?.account
+    }
+
+    private val twinMutex = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Before the owner's switch to testnet: makes the testnet twin of the account the terminal is paired to,
+     * when it is a mainnet account and has none yet. True = one was created now. Never throws; false on any
+     * failure (the terminal then simply stays on mainnet, and the note says so).
+     */
+    suspend fun ensureTerminalTestnetTwin(): Boolean = twinMutex.withLock {
+        try {
+            val accounts = repository.getAllAccounts()
+            val bound = pairedTerminalAccount()?.let { com.wyltek.wallet.agent.server.boundAccountOf(it, accounts) }
+            if (bound == null || bound.network != com.wyltek.wallet.core.model.NetworkType.MAINNET) false
+            else if (com.wyltek.wallet.agent.server.testnetSiblingOf(bound, accounts) != null) false
+            else repository.createTestnetTwin(bound) is WalletResult.Success
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
+    /** The note to show after the owner switches the app-wide network (see [networkSwitchNote]). */
+    suspend fun networkSwitchNoteFor(newNetwork: NetworkType): String? =
+        networkSwitchNote(pairedTerminalAccount(), repository.getAllAccounts(), newNetwork)
 
     override suspend fun terminalHello(token: String, hello: TerminalHello, sourceIp: String, nowUnix: Long): TerminalHelloResult {
         if (terminalAuth(token) == null) return TerminalHelloResult.BadToken

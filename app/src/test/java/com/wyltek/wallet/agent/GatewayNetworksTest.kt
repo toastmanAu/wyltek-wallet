@@ -36,7 +36,7 @@ class GatewayNetworksTest {
      */
     @Suppress("UNUSED_PARAMETER")
     private fun selector(appWide: NetworkType) = TokenNetworkRouter(
-        boundAccount = { token -> registry[token]?.let { addr -> listOf(shop, play).firstOrNull { a -> a.addresses.any { it.bech32m == addr } } } },
+        servedAccount = { token -> registry[token]?.let { addr -> listOf(shop, play).firstOrNull { a -> a.addresses.any { it.bech32m == addr } } } },
         nodeFor = { net -> asked.add(net); "node-$net" },
     )
 

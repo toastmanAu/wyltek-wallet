@@ -11,9 +11,12 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <!-- Wi-Fi scan results: Android 13+ nearby-devices permission (never used for location), older needs fine location. -->
+    <!-- Wi-Fi scan results. WifiManager.startScan()/getScanResults() still demand fine location on Android 13+
+         (bench 2026-11-20, Android 17: "UID has no location permission" with NEARBY_WIFI_DEVICES granted), so fine
+         location is needed on every version; Android 12+ makes an app ask for coarse alongside fine. -->
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />

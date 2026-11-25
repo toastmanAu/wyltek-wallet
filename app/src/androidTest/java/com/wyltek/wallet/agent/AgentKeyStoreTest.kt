@@ -29,4 +29,14 @@ class AgentKeyStoreTest {
         val sec2 = ks().rootSecretHex()
         assertEquals("secret must be stable across instances", sec1, sec2)
     }
+
+    /** Regression (bench 2026-11-20): the app-start security probe replaced the wrapping key, losing the secret. */
+    @Test fun secret_survives_the_security_info_probe() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val sec1 = ks().rootSecretHex()
+        val sb = StrongBoxManager(ctx)
+        sb.isStrongBoxAvailable()
+        sb.getSecurityInfo() // runs at every WalletViewModel init
+        assertEquals("the probe must not replace the wrapping key", sec1, ks().rootSecretHex())
+    }
 }

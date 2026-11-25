@@ -915,6 +915,30 @@ class WalletRepository(context: Context, private val pinnedNetwork: NetworkType?
         }
     }
 
+    /**
+     * Saves the testnet account with the same seed and the same lock as [source] (a mainnet account), so a
+     * paired terminal can follow the Vault to testnet. The caller checks first that none exists.
+     */
+    fun createTestnetTwin(source: WalletAccount): WalletResult<WalletAccount> {
+        return try {
+            val seedHex = seedVault.loadSeed(source.id) ?: return WalletResult.Error("No seed for this account")
+            val addresses = buildAddressesForType(seedHex, source.type, NetworkType.TESTNET)
+            val twin = com.wyltek.wallet.agent.server.testnetTwinOf(
+                source, addresses, UUID.randomUUID().toString(), System.currentTimeMillis()
+            ) ?: return WalletResult.Error("This account has no testnet equivalent")
+            seedVault.storeSeed(twin.id, seedHex)
+            try {
+                accountManager.saveAccount(twin)
+            } catch (e: Exception) {
+                seedVault.deleteSeed(twin.id)   // no account, so no second copy of the seed either
+                throw e
+            }
+            WalletResult.Success(twin)
+        } catch (e: Exception) {
+            WalletResult.Error("Failed to create the testnet account")
+        }
+    }
+
     fun generateMnemonicOnly(): String {
         val result = generateMnemonic(24u)
         return result.mnemonic

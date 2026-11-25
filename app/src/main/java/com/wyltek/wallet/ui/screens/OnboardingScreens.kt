@@ -31,6 +31,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -169,16 +171,18 @@ fun OnboardingScreen(
 private fun StepScaffold(
     title: String,
     onBack: (() -> Unit)?,
+    page: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
+        containerColor = page ?: MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = { Text(title, color = if (page != null) QrInk else Color.Unspecified) },
                 navigationIcon = {
-                    if (onBack != null) TextButton(onClick = onBack) { Text("Back", color = NeonCyan) }
+                    if (onBack != null) TextButton(onClick = onBack) { Text("Back", color = if (page != null) QrLink else NeonCyan) }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkSurface)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = page ?: DarkSurface)
             )
         }
     ) { padding ->
@@ -187,11 +191,25 @@ private fun StepScaffold(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(STEP_PADDING),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             content = content,
         )
     }
+}
+
+private val STEP_PADDING = 16.dp
+
+/** Text colours for the white page the pairing code is shown on. */
+private val QrInk = Color(0xFF111111)
+private val QrSoft = Color(0xFF444444)
+private val QrLink = Color(0xFF00606E)
+
+/** Lets a child ignore the step's side padding, so the pairing code runs edge to edge (largest whole-pixel modules). */
+private fun Modifier.bleed(side: Dp): Modifier = layout { measurable, constraints ->
+    val extra = side.roundToPx() * 2
+    val placeable = measurable.measure(constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra))
+    layout(placeable.width - extra, placeable.height) { placeable.place(-extra / 2, 0) }
 }
 
 @Composable
@@ -282,21 +300,23 @@ private fun WifiNetworkPicker(ssid: String, onPick: (String) -> Unit) {
     val locationOk = WifiScanner.locationServicesOk(context)
     fun refresh(scan: Boolean) {
         if (scan) WifiScanner.requestScan(context) // false = throttled; the cached results below still show
-        val list = selectJoinableNetworks(WifiScanner.results(context))
+        // null = Android refused the read: show the permission prompt, never an empty "nothing found" list.
+        val rows = WifiScanner.results(context) ?: run { granted = false; return }
+        val list = selectJoinableNetworks(rows)
         choices = list
         if (!preselected && ssid.isEmpty()) {
             preselected = true
             preselectedSsid(list, WifiScanner.currentSsid(context))?.let(onPick)
         }
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        granted = it
-        if (it) refresh(scan = true)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = WifiScanner.hasPermission(context) // "approximate only" leaves fine location off: still not granted
+        if (granted) refresh(scan = true)
     }
     // Ask once on arrival; a refusal leaves the manual field and an "Allow" button.
     var asked by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!granted && !asked) { asked = true; launcher.launch(WifiScanner.requiredPermission()) }
+        if (!granted && !asked) { asked = true; launcher.launch(WifiScanner.permissionsToRequest()) }
     }
     LaunchedEffect(granted) { if (granted) refresh(scan = true) }
     // startScan() finishes in the background: re-read the list when Android says fresh results are in.
@@ -314,11 +334,11 @@ private fun WifiNetworkPicker(ssid: String, onPick: (String) -> Unit) {
 
     if (!granted || !locationOk) {
         Text(
-            if (!granted) "Allow Wi-Fi access to list the Wi-Fi networks near you. You can also type the name."
+            if (!granted) "Android only lists nearby Wi-Fi networks to apps with precise location access. Blackbox does not use your location. You can also type the name."
             else "Turn on location services to list the Wi-Fi networks near you (Android needs it to scan). You can also type the name.",
             style = MaterialTheme.typography.bodyMedium, color = TextSecondary
         )
-        if (!granted) TextButton(onClick = { launcher.launch(WifiScanner.requiredPermission()) }) { Text("Allow", color = NeonCyan) }
+        if (!granted) TextButton(onClick = { launcher.launch(WifiScanner.permissionsToRequest()) }) { Text("Allow", color = NeonCyan) }
         WizardField("Network name", ssid, null) { onPick(it) }
         return
     }
@@ -414,22 +434,19 @@ private fun SecureWindowEffect() {
 }
 
 /**
- * While the Pair step is composed (combined code and both split codes): screen kept on, full brightness, and
- * FLAG_SECURE so screenshots and the recent-apps thumbnail cannot capture the Wi-Fi password or pairing key.
- * All three are restored when it leaves.
+ * While the Pair step is composed (combined code and both split codes): screen kept on, and FLAG_SECURE so
+ * screenshots and the recent-apps thumbnail cannot capture the Wi-Fi password or pairing key. Both are restored
+ * when it leaves. Brightness is left to the user: forced full brightness read worst on the bench (2026-11-20).
  */
 @Composable
 private fun PairWindowEffects() {
     val activity = LocalContext.current.findActivity() ?: return
     DisposableEffect(activity) {
         val window = activity.window
-        val previousBrightness = window.attributes.screenBrightness
         val hadKeepOn = (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
         val hadSecure = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_SECURE)
-        window.attributes = window.attributes.also { it.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL }
         onDispose {
-            window.attributes = window.attributes.also { it.screenBrightness = previousBrightness }
             if (!hadKeepOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (!hadSecure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -440,7 +457,9 @@ private fun PairWindowEffects() {
 private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -> Unit) {
     PairWindowEffects()
     var trouble by remember { mutableStateOf(false) }
-    StepScaffold(title = "Pair the terminal", onBack = onBack) {
+    // A code on show turns the whole page white: on the dark page the scanner exposed for the dark surround and the
+    // fine modules washed out (bench 2026-11-20: white page read first pass, dark page needed several).
+    StepScaffold(title = "Pair the terminal", onBack = onBack, page = if (s.qr != null) Color.White else null) {
         val qr = s.qr
         when {
             qr != null -> {
@@ -453,16 +472,16 @@ private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -
                     Text(
                         if (s.splitPage == 0) "Code 1 of 2: Wi-Fi. Scan it on the terminal, then tap Next."
                         else "Code 2 of 2: pairing. Scan it on the terminal.",
-                        style = MaterialTheme.typography.titleSmall, color = TextPrimary
+                        style = MaterialTheme.typography.titleSmall, color = QrInk
                     )
                 } else {
-                    Text("Hold this code up to the terminal's scanner.", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("Hold this code up to the terminal's scanner.", style = MaterialTheme.typography.titleSmall, color = QrInk)
                 }
-                Box(Modifier.fillMaxWidth().background(Color.White), contentAlignment = Alignment.Center) {
+                Box(Modifier.bleed(STEP_PADDING).fillMaxWidth().background(Color.White), contentAlignment = Alignment.Center) {
                     QrCodeImage(content = content, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
                 }
                 if (!s.splitQr || s.splitPage == 0) {
-                    Text("Wi-Fi: ${s.wifi.ssid}", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    Text("Wi-Fi: ${s.wifi.ssid}", style = MaterialTheme.typography.bodyMedium, color = QrInk)
                 }
                 if (s.splitQr) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -472,31 +491,31 @@ private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -
                             }
                         }
                         if (s.combinedOffered) {
-                            TextButton(onClick = vm::showCombinedQr) { Text("Back to a single code", color = NeonCyan) }
+                            TextButton(onClick = vm::showCombinedQr) { Text("Back to a single code", color = QrLink) }
                         }
                     }
                 } else {
-                    TextButton(onClick = vm::showSplitQr) { Text("Code won't scan?", color = NeonCyan) }
+                    TextButton(onClick = vm::showSplitQr) { Text("Code won't scan?", color = QrLink) }
                 }
                 s.address?.let {
-                    Text(groupsOfFour(it), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    Text(groupsOfFour(it), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, color = QrInk)
                 }
                 Text(
                     "Check this address matches the one the terminal shows, then tap Confirm on the terminal.",
-                    style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+                    style = MaterialTheme.typography.bodyMedium, color = QrSoft
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = NeonCyan, strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = QrLink, strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Waiting for the terminal…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text("Waiting for the terminal…", style = MaterialTheme.typography.bodySmall, color = QrSoft)
                 }
-                TextButton(onClick = { trouble = !trouble }) { Text("Having trouble?", color = NeonCyan) }
+                TextButton(onClick = { trouble = !trouble }) { Text("Having trouble?", color = QrLink) }
                 if (trouble) {
                     listOf(
                         "Make sure the phone and the terminal are on the same Wi-Fi network.",
                         "Check the Wi-Fi password is correct (go Back to change it).",
                         "Hold the phone 10 to 15 cm from the terminal's scanner.",
-                    ).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+                    ).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = QrSoft) }
                 }
             }
             s.error != null -> {

@@ -123,7 +123,18 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         val accounts = repository.getAllAccounts()
         _uiState.value = _uiState.value.copy(
             accounts = accounts,
-            currentAccount = accounts.firstOrNull()
+            currentAccount = com.wyltek.wallet.agent.server.accountShownOn(repository.getCurrentNetwork(), null, accounts)
+        )
+    }
+
+    /** An account was added outside this view model (the terminal's testnet twin): re-read the list, keep the selection. */
+    fun reloadAccounts() {
+        val accounts = repository.getAllAccounts()
+        val current = _uiState.value.currentAccount
+        _uiState.value = _uiState.value.copy(
+            accounts = accounts,
+            currentAccount = accounts.firstOrNull { it.id == current?.id }
+                ?: com.wyltek.wallet.agent.server.accountShownOn(repository.getCurrentNetwork(), null, accounts)
         )
     }
 
@@ -433,6 +444,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     fun sendCkb(toAddress: String, amount: ULong, fromCkbAddress: com.wyltek.wallet.core.model.CkbAddress? = null) {
         viewModelScope.launch {
             val from = _uiState.value.currentAccount ?: return@launch
+            com.wyltek.wallet.agent.server.walletSendRefusal(from, toAddress, repository.getCurrentNetwork())?.let {
+                _uiState.value = _uiState.value.copy(isLoading = false, error = it)
+                return@launch
+            }
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
 
             when (val result = repository.sendCkb(from, toAddress, amount, fromCkbAddress = fromCkbAddress)) {
@@ -457,6 +472,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     fun sendToken(toAddress: String, tokenTypeScript: com.wyltek.wallet.core.model.LockScript, amount: java.math.BigInteger, fromCkbAddress: com.wyltek.wallet.core.model.CkbAddress? = null) {
         viewModelScope.launch {
             val from = _uiState.value.currentAccount ?: return@launch
+            com.wyltek.wallet.agent.server.walletSendRefusal(from, toAddress, repository.getCurrentNetwork())?.let {
+                _uiState.value = _uiState.value.copy(isLoading = false, error = it)
+                return@launch
+            }
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
 
             when (val result = repository.sendToken(from, tokenTypeScript, toAddress, amount, fromCkbAddress = fromCkbAddress)) {
@@ -977,6 +996,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         repository.setCurrentNetwork(network)
         _uiState.value = _uiState.value.copy(
             currentNetwork = network,
+            currentAccount = com.wyltek.wallet.agent.server.accountShownOn(network, _uiState.value.currentAccount, _uiState.value.accounts),
             activeRpc = repository.getActiveRpcName(),
             balance = "0.00 CKB",
             tokenBalances = emptyList(),

@@ -643,12 +643,16 @@ class OnboardingViewModel(
         try { store.forgetWizardToken(tokenId) } catch (e: Exception) { log("wizard key record not cleared") }
     }
 
-    /** Runs [block]; any failure other than cancellation reads as null. Exception text is never shown or logged. */
+    /**
+     * Runs [block]; any failure other than cancellation reads as null. Exception text is never shown or logged (it
+     * may carry key material); the class name is logged so a failure is diagnosable.
+     */
     private suspend fun <T> guarded(block: suspend () -> T): T? = try {
         block()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        log("wizard step failed: ${e.javaClass.simpleName}")
         null
     }
 }

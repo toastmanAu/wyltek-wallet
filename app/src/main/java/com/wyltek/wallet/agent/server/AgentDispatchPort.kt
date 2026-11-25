@@ -31,6 +31,10 @@ interface AgentDispatchPort {
      *  Reads only (get_cells_capacity / get_transactions); returns the node body verbatim. */
     suspend fun proxyChainRead(token: String, method: String, rawBody: String): ChainProxyResult
 
+    /** As above, with the terminal's own network (`x-terminal-network`, null when not sent): see [chainReadNetworkOk]. */
+    suspend fun proxyChainRead(token: String, method: String, rawBody: String, terminalNetwork: String?): ChainProxyResult =
+        proxyChainRead(token, method, rawBody)
+
     /** D3 spec §6: verify + settle a journal batch. Token in `x-device-token`, scope `prepaid_settle`. */
     suspend fun prepaidJournal(token: String, entriesHex: String, sourceIp: String, nowUnix: Long): PrepaidJournalResult = PrepaidJournalResult.BadToken
     suspend fun prepaidCards(token: String, sourceIp: String, nowUnix: Long): PrepaidCardsResult = PrepaidCardsResult.BadToken
@@ -43,4 +47,10 @@ interface AgentDispatchPort {
 
     /** Merchant onboarding: a paired terminal announces itself. Any known unrevoked token, no scope. */
     suspend fun terminalHello(token: String, hello: TerminalHello, sourceIp: String, nowUnix: Long): TerminalHelloResult = TerminalHelloResult.BadToken
+
+    /**
+     * The network a paired terminal's requests are served on (see [effectiveAccount]). Same token rule as
+     * [merchantProfile]. A token whose bound account is gone is a bad token.
+     */
+    suspend fun terminalNetwork(token: String, sourceIp: String, nowUnix: Long): TerminalNetworkResult = TerminalNetworkResult.BadToken
 }

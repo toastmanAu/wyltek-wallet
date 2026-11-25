@@ -10,6 +10,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.wyltek.wallet.agent.service.AgentNotifications
 import com.wyltek.wallet.ui.navigation.AppNavigation
 import com.wyltek.wallet.ui.theme.BlackboxVaultTheme
@@ -39,6 +41,27 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * A paired terminal can only reach this phone while the gateway service runs, and nothing else restarts it
+     * after an app update, a phone restart or the system stopping it (bench 2026-11-23: the terminal lost the
+     * phone after a reinstall until Start was pressed on the Agent screen). So: whenever the Vault comes to the
+     * front with a terminal paired, make sure it is running. Never throws; a refused start is only logged.
+     */
+    override fun onStart() {
+        super.onStart()
+        if (com.wyltek.wallet.agent.service.AgentGatewayService.isRunning()) return
+        val app = applicationContext
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val paired = com.wyltek.wallet.feedback.FeedbackStore(com.wyltek.wallet.feedback.SecureKeyValueBlobs(app))
+                    .pairingTokenId() != null
+                if (paired && !com.wyltek.wallet.agent.service.AgentGatewayService.isRunning())
+                    com.wyltek.wallet.agent.service.AgentGatewayService.start(app)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { android.util.Log.w("MainActivity", "gateway auto-start skipped: ${e.javaClass.simpleName}") }
         }
     }
 

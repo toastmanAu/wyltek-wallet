@@ -12,10 +12,19 @@ class AccountManager(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("wallet_accounts", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
-    private val accounts = mutableMapOf<String, WalletAccount>()
+    // One list for the whole process. Several WalletRepository instances exist (the wallet UI, the agent
+    // gateway, one per pinned network), each with its own AccountManager over the same preferences file; a
+    // per-instance copy went stale as soon as another instance saved an account (bench 2026-11-23: the
+    // terminal's testnet twin, saved by the gateway, never reached the wallet UI).
+    private val accounts get() = shared
 
     init {
-        loadAll()
+        synchronized(shared) { if (!loaded) { loadAll(); loaded = true } }
+    }
+
+    companion object {
+        private val shared: MutableMap<String, WalletAccount> = java.util.concurrent.ConcurrentHashMap()
+        @Volatile private var loaded = false
     }
 
     private fun loadAll() {

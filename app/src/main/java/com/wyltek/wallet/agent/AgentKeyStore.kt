@@ -47,7 +47,8 @@ class AgentKeyStore(
         secure.storeBlob(KEY_PUB, kp.publicHex.toByteArray(Charsets.UTF_8))
 
         val secretBytes = kp.secretHex.toByteArray(Charsets.UTF_8)
-        val sbAvailable = strongBox.isStrongBoxAvailable()
+        // createStrongBoxKey() is idempotent (an existing key is kept); the availability probe creates nothing.
+        val sbAvailable = strongBox.isStrongBoxAvailable() && strongBox.createStrongBoxKey()
         if (sbAvailable) {
             val wrapped = strongBox.wrapPrivateKey(secretBytes)
             if (wrapped != null) {

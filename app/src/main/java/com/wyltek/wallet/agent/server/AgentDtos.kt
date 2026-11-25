@@ -48,6 +48,8 @@ sealed class ChainProxyResult {
     data class Ok(val body: String) : ChainProxyResult()
     object BadToken : ChainProxyResult()
     object BadMethod : ChainProxyResult()
+    /** The terminal and the phone are on different networks right now (see chainReadNetworkOk). */
+    object WrongNetwork : ChainProxyResult()
     data class Upstream(val message: String) : ChainProxyResult()
 }
 

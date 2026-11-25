@@ -40,7 +40,12 @@ class AgentActionDispatcher(
     private val daoDeposit: suspend (acct: WalletAccount, amount: Long) -> WalletResult<String>,
     private val daoWithdraw: suspend (acct: WalletAccount, daoRef: String) -> WalletResult<String>,
     private val daoClaim: suspend (acct: WalletAccount, daoRef: String) -> WalletResult<String>,
-    private val messaging: MessagingSender
+    private val messaging: MessagingSender,
+    /**
+     * The account an already-authorised intent is executed on, or null to refuse it. Default: the bound account.
+     * Authorisation (registry, caps, ledger, policy) is always against the bound account and happens before this.
+     */
+    private val executionAccount: (tokenId: String, bound: WalletAccount, intent: Intent) -> WalletAccount? = { _, bound, _ -> bound }
 ) {
     suspend fun dispatch(token: String, intent: Intent, sourceIp: String, nowUnix: Long): DispatchResult {
         // 1. Registry: token must be known and not revoked.
@@ -148,8 +153,10 @@ class AgentActionDispatcher(
         intent: Intent,
         nowUnix: Long
     ): DispatchResult {
-        val account = resolveAccount(accountAddr)
+        val bound = resolveAccount(accountAddr)
             ?: return DispatchResult.Denied("account not found: $accountAddr")
+        val account = executionAccount(tokenId, bound, intent)
+            ?: return DispatchResult.Denied("recipient address is not on this account's network")
 
         // Atomic reserve (durable debit) BEFORE broadcast; unique (tokenId, nonce) guards replay.
         val rowId = ledger.reserve(tokenId, intent.asset, intent.amount, nowUnix, intent.nonce)

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.wyltek.wallet.ui.theme.*
 import com.wyltek.wallet.data.WalletViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,6 +31,9 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showRpcDialog by remember { mutableStateOf(false) }
     var showNetworkDialog by remember { mutableStateOf(false) }
+    var terminalNote by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -171,12 +175,58 @@ fun SettingsScreen(
             currentNetwork = uiState.currentNetwork,
             onDismiss = { showNetworkDialog = false },
             onSelect = { network ->
-                viewModel.switchNetwork(network)
+                val changed = network != uiState.currentNetwork
                 showNetworkDialog = false
+                if (!changed) viewModel.switchNetwork(network)
+                else scope.launch {
+                    // The terminal's testnet twin must exist BEFORE the switch, so the wallet and the terminal land on it.
+                    val added = network == com.wyltek.wallet.core.model.NetworkType.TESTNET &&
+                        terminalTestnetTwin(context.applicationContext)
+                    if (added) viewModel.reloadAccounts()
+                    viewModel.switchNetwork(network)
+                    val note = terminalNetworkNote(context.applicationContext, network)
+                    terminalNote = if (added && note != null) "$note ${com.wyltek.wallet.agent.server.NOTE_TWIN_ADDED}" else note
+                }
             }
         )
     }
+
+    terminalNote?.let { note ->
+        AlertDialog(
+            onDismissRequest = { terminalNote = null },
+            containerColor = DarkSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Terminal") },
+            text = { Text(note) },
+            confirmButton = { TextButton(onClick = { terminalNote = null }) { Text("OK") } }
+        )
+    }
 }
+
+/** Makes the paired terminal's testnet twin account if it is missing (see AgentGateway). True = added now. */
+private suspend fun terminalTestnetTwin(app: android.content.Context): Boolean =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val store = com.wyltek.wallet.feedback.FeedbackStore(com.wyltek.wallet.feedback.SecureKeyValueBlobs(app))
+            store.pairingTokenId() != null && (app as com.wyltek.wallet.WyltekWalletApp).agentGateway.ensureTerminalTestnetTwin()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
+/**
+ * The note about a paired terminal after a network switch; null when there is none to show. The agent gateway is
+ * only touched when a terminal pairing exists, and any failure reads as "no note".
+ */
+private suspend fun terminalNetworkNote(app: android.content.Context, network: com.wyltek.wallet.core.model.NetworkType): String? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val store = com.wyltek.wallet.feedback.FeedbackStore(com.wyltek.wallet.feedback.SecureKeyValueBlobs(app))
+            if (store.pairingTokenId() == null) null
+            else (app as com.wyltek.wallet.WyltekWalletApp).agentGateway.networkSwitchNoteFor(network)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
 
 @Composable
 private fun RpcSelectionDialog(

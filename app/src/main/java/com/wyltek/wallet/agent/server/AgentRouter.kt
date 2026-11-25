@@ -33,6 +33,7 @@ private val json = Json { ignoreUnknownKeys = true }
  *   GET  /v1/prepaid/cards         — active prepaid card set for terminals (x-device-token)
  *   GET  /v1/merchant/profile      — the stored merchant profile for a paired terminal (x-device-token, no scope)
  *   POST /v1/terminal/hello        — a paired terminal announces itself (x-device-token, no scope)
+ *   GET  /v1/terminal/network      — the network a paired terminal is served on: {"network":"mainnet"|"testnet"} (x-device-token, no scope)
  *   GET  /v1/prepaid/staff         — active staff keys that have a PIN (key_id, pin_ver, pin_check; max 16) for terminals (x-device-token)
  *
  * [port] is an [AgentDispatchPort] — on device it is an adapter over AgentGateway;
@@ -120,10 +121,11 @@ suspend fun routeAgentRequest(
             val rpcMethod = try {
                 Json.parseToJsonElement(body).jsonObject["method"]?.jsonPrimitive?.content ?: ""
             } catch (e: Exception) { "" }
-            when (val r = port.proxyChainRead(token, rpcMethod, body)) {
+            when (val r = port.proxyChainRead(token, rpcMethod, body, header("x-terminal-network"))) {
                 is ChainProxyResult.Ok -> RouteResult(200, "application/json", r.body)
                 ChainProxyResult.BadToken -> RouteResult(401)
                 ChainProxyResult.BadMethod -> RouteResult(403)
+                ChainProxyResult.WrongNetwork -> RouteResult(409)
                 is ChainProxyResult.Upstream -> RouteResult(502)
             }
         }
@@ -180,6 +182,15 @@ suspend fun routeAgentRequest(
                 TerminalHelloResult.BadToken -> RouteResult(401)
                 TerminalHelloResult.BadRequest -> RouteResult(400)
                 TerminalHelloResult.Ok -> RouteResult(200, "application/json", """{"ok":true}""")
+            }
+        }
+        method == "GET" && path == "/v1/terminal/network" -> {
+            val token = header("x-device-token") ?: return RouteResult(401)
+            when (val r = port.terminalNetwork(token, sourceIp, System.currentTimeMillis() / 1000)) {
+                TerminalNetworkResult.BadToken -> RouteResult(401)
+                // Built by hand, compact: the terminal's parser matches the exact substring.
+                is TerminalNetworkResult.Ok ->
+                    RouteResult(200, "application/json", "{\"network\":\"${terminalNetworkWord(r.network)}\"}")
             }
         }
 

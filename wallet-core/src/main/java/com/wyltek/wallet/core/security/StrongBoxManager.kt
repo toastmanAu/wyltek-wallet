@@ -2,6 +2,8 @@ package com.wyltek.wallet.core.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
@@ -13,6 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 class StrongBoxManager(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences = context.getSharedPreferences("strongbox_manager", Context.MODE_PRIVATE)
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
@@ -20,31 +23,15 @@ class StrongBoxManager(context: Context) {
     private val GCM_TAG_LENGTH = 128
     private val IV_LENGTH = 12
 
-    fun isStrongBoxAvailable(): Boolean {
-        return try {
-            val keyGenerator = KeyGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_AES,
-                "AndroidKeyStore"
-            )
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setIsStrongBoxBacked(true)
-                .build()
-
-            keyGenerator.init(spec)
-            keyGenerator.generateKey()
-            true
-        } catch (e: StrongBoxUnavailableException) {
-            false
-        } catch (e: Exception) {
-            false
-        }
-    }
+    /**
+     * Whether this device has a StrongBox keystore. Side-effect free: it must NEVER generate a key under KEY_ALIAS.
+     * It used to, and since getSecurityInfo() runs at every app start, each launch replaced the key and left every
+     * blob wrapped by an earlier launch undecryptable (keystore2 VERIFICATION_FAILED; the agent root secret, so no
+     * new pairing key could be minted after a restart). Bench 2026-11-20.
+     */
+    fun isStrongBoxAvailable(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
 
     fun isKeyCreated(): Boolean {
         return keyStore.containsAlias(KEY_ALIAS)
