@@ -31,9 +31,11 @@ data class LogoUiState(
     val error: String? = null,
     val published: ByteArray? = null,
     val busy: Boolean = false,
+    val sending: Boolean = false,
 ) {
-    /** A draft exists and differs from what is already published. */
-    val canSend: Boolean get() = !busy && draft != null && !draft.contentEquals(published)
+    // Generated equals/hashCode compare the byte arrays by reference; canSend compares their contents.
+    /** A draft exists, differs from what is already published, and no publish is under way. */
+    val canSend: Boolean get() = !busy && !sending && draft != null && !draft.contentEquals(published)
 }
 
 const val LOGO_THRESHOLD_MIN = 32
@@ -80,7 +82,9 @@ class LogoViewModel(
                 try { load() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
             val screen = scaled?.let { s ->
-                try { LogoBlob.screenPixels(s.screen, s.sw, s.sh) } catch (_: IllegalArgumentException) { null }
+                withContext(worker) {
+                    try { LogoBlob.screenPixels(s.screen, s.sw, s.sh) } catch (_: IllegalArgumentException) { null }
+                }
             }
             if (scaled == null || screen == null) {
                 _state.update { it.copy(busy = false, error = LOGO_UNREADABLE) }
@@ -94,12 +98,12 @@ class LogoViewModel(
     }
 
     fun setThreshold(value: Int) {
-        _state.update { it.copy(threshold = value.coerceIn(LOGO_THRESHOLD_MIN, LOGO_THRESHOLD_MAX)) }
+        _state.update { it.copy(threshold = value.coerceIn(LOGO_THRESHOLD_MIN, LOGO_THRESHOLD_MAX), error = null) }
         reencode()
     }
 
     fun setInvert(value: Boolean) {
-        _state.update { it.copy(invert = value) }
+        _state.update { it.copy(invert = value, error = null) }
         reencode()
     }
 
@@ -107,10 +111,11 @@ class LogoViewModel(
     private fun reencode() {
         val src = source ?: return
         val screen = screenBytes ?: return
+        // Captured now, so each request encodes the values it was made with.
+        val threshold = _state.value.threshold
+        val invert = _state.value.invert
         encodeJob?.cancel()
         encodeJob = runScope.launch {
-            val threshold = _state.value.threshold
-            val invert = _state.value.invert
             val result = withContext(worker) {
                 val print = LogoBlob.printRows(src.print, src.pw, src.ph, threshold, invert)
                 val area = src.pw * src.ph
@@ -118,7 +123,7 @@ class LogoViewModel(
                 val nothing = dots * 100 < area || dots * 100 > area * 95
                 LogoBlob.assemble(screen, print) to nothing
             }
-            if (isActive) _state.update { it.copy(draft = result.first, nothingPrints = result.second) }
+            if (isActive) _state.update { it.copy(draft = result.first, nothingPrints = result.second, error = null) }
         }
     }
 
@@ -126,8 +131,9 @@ class LogoViewModel(
     fun send() {
         val blob = _state.value.draft ?: return
         if (!_state.value.canSend) return
+        _state.update { it.copy(sending = true) }
         runScope.launch {
-            val ok = withContext(worker) { store.publish(blob) }
+            val ok = try { withContext(worker) { store.publish(blob) } } finally { _state.update { it.copy(sending = false) } }
             if (ok) {
                 val status = withContext(worker) { store.status(pairingTokenId()) }
                 _state.update { it.copy(published = blob, status = status, error = null) }
@@ -151,6 +157,4 @@ class LogoViewModel(
             _state.update { it.copy(status = status) }
         }
     }
-
-    fun errorShown() { _state.update { it.copy(error = null) } }
 }

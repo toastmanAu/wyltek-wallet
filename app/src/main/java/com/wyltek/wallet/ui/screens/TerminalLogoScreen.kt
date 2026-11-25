@@ -80,7 +80,7 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
     var confirmRemove by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) viewModel.pick { LogoImage.load(context, uri) }
+        if (uri != null) viewModel.pick { LogoImage.load(context.applicationContext, uri) }
     }
 
     // The terminal reports through the server thread, so ask again every few seconds while visible.

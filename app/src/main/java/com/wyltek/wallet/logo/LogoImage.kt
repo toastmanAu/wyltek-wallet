@@ -3,6 +3,8 @@ package com.wyltek.wallet.logo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 
 /** Android-side loading of a picked image: a bounded decode, then the two scaled pixel arrays. */
@@ -21,6 +23,21 @@ object LogoImage {
         var s = 1
         while (ceilDiv(declaredW, s) > MAX_DECODED_SIDE || ceilDiv(declaredH, s) > MAX_DECODED_SIDE) s *= 2
         return s
+    }
+
+    /**
+     * EXIF orientation tag -> (clockwise rotation in degrees, then mirror left-right). Pure.
+     * Unknown tags mean upright. Same table as androidx.exifinterface.
+     */
+    fun exifTransform(tag: Int): Pair<Int, Boolean> = when (tag) {
+        2 -> 0 to true
+        3 -> 180 to false
+        4 -> 180 to true
+        5 -> 270 to true
+        6 -> 90 to false
+        7 -> 90 to true
+        8 -> 270 to false
+        else -> 0 to false
     }
 
     private fun ceilDiv(a: Int, b: Int): Int = (a + b - 1) / b
@@ -42,6 +59,7 @@ object LogoImage {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+            decoded = upright(decoded, orientationOf(context, uri))
             val (sw, sh) = LogoBlob.fit(decoded.width, decoded.height, LogoBlob.SCREEN_W, LogoBlob.SCREEN_H)
             val (pw, ph) = LogoBlob.fit(decoded.width, decoded.height, LogoBlob.PRINT_W, LogoBlob.PRINT_H_MAX)
             Scaled(pixels(decoded, sw, sh), sw, sh, pixels(decoded, pw, ph), pw, ph)
@@ -52,6 +70,26 @@ object LogoImage {
         } finally {
             decoded?.recycle()
         }
+    }
+
+    private fun orientationOf(context: Context, uri: Uri): Int = try {
+        context.contentResolver.openInputStream(uri)?.use {
+            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+    } catch (_: Exception) {
+        ExifInterface.ORIENTATION_NORMAL
+    }
+
+    /** Applies the camera's orientation; recycles [src] when a new bitmap replaces it. */
+    private fun upright(src: Bitmap, tag: Int): Bitmap {
+        val (degrees, mirrored) = exifTransform(tag)
+        if (degrees == 0 && !mirrored) return src
+        val m = Matrix()
+        if (degrees != 0) m.postRotate(degrees.toFloat())
+        if (mirrored) m.postScale(-1f, 1f)
+        val out = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        if (out !== src) src.recycle()
+        return out
     }
 
     private fun pixels(src: Bitmap, w: Int, h: Int): IntArray {

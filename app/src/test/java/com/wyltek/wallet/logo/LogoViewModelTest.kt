@@ -3,7 +3,9 @@ package com.wyltek.wallet.logo
 import com.wyltek.wallet.feedback.KeyValueBlobs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -24,8 +26,9 @@ private class VmMemBlobs : KeyValueBlobs {
 
 private class VmFiles(var failWrites: Boolean = false) : LogoFiles {
     val m = mutableMapOf<String, ByteArray>()
+    var writes = 0
     override fun read(name: String) = m[name]
-    override fun write(name: String, bytes: ByteArray): Boolean { if (failWrites) return false; m[name] = bytes; return true }
+    override fun write(name: String, bytes: ByteArray): Boolean { writes++; if (failWrites) return false; m[name] = bytes; return true }
     override fun delete(name: String) { m.remove(name) }
 }
 
@@ -62,6 +65,57 @@ class LogoViewModelTest {
         assertEquals(2, LogoImage.sampleSize(1025, 10))
         assertEquals(1, LogoImage.sampleSize(0, 0))
         assertEquals(1, LogoImage.sampleSize(-5, 100))
+        assertEquals(2, LogoImage.sampleSize(10, 1025))
+        assertEquals(4, LogoImage.sampleSize(1024, 2049))
+    }
+
+    @Test fun exifTransform_allTagsAndUnknown() {
+        assertEquals(0 to false, LogoImage.exifTransform(1))
+        assertEquals(0 to true, LogoImage.exifTransform(2))
+        assertEquals(180 to false, LogoImage.exifTransform(3))
+        assertEquals(180 to true, LogoImage.exifTransform(4))
+        assertEquals(270 to true, LogoImage.exifTransform(5))
+        assertEquals(90 to false, LogoImage.exifTransform(6))
+        assertEquals(90 to true, LogoImage.exifTransform(7))
+        assertEquals(270 to false, LogoImage.exifTransform(8))
+        assertEquals(0 to false, LogoImage.exifTransform(0))
+        assertEquals(0 to false, LogoImage.exifTransform(99))
+    }
+
+    @Test fun aNewerEncodeSupersedesAnOlderOne() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        val seen = mutableListOf<String>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { v.state.collect { s -> s.draft?.let { seen += LogoBlob.id(it) } } }
+        v.setThreshold(60); v.setThreshold(200); advanceUntilIdle()
+        job.cancel()
+        val src = ramp()
+        fun idFor(t: Int) = LogoBlob.id(LogoBlob.assemble(LogoBlob.screenPixels(src.screen, 100, 20),
+            LogoBlob.printRows(src.print, 100, 20, t, false)))
+        assertEquals(idFor(200), LogoBlob.id(v.state.value.draft!!))
+        assertFalse("the superseded encode must never be shown", seen.contains(idFor(60)))
+    }
+
+    @Test fun errorClearsWhenTheControlsMove() = runTest {
+        val v = vm(); v.pick { null }; advanceUntilIdle()
+        assertNotNull(v.state.value.error)
+        v.setThreshold(100)
+        assertNull(v.state.value.error)
+    }
+
+    @Test fun errorClearsWhenANewEncodeSucceeds() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        files.failWrites = true; v.send(); advanceUntilIdle()
+        assertNotNull(v.state.value.error)
+        v.pick { halfHalf() }; advanceUntilIdle()
+        assertNull(v.state.value.error)
+    }
+
+    @Test fun doubleSendPublishesOnce() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        files.writes = 0
+        v.send(); v.send(); advanceUntilIdle()
+        assertEquals(1, files.writes)
+        assertFalse(v.state.value.sending)
     }
 
     @Test fun startsEmptyWithNoLogoPublished() = runTest {

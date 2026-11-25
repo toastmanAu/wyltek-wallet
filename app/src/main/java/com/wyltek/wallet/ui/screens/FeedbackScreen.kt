@@ -149,7 +149,10 @@ fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel, onTerminalL
             items(rows.size, key = { rows[it].key }) { i ->
                 when (val row = rows[i]) {
                     is ListEntry.Header -> HeaderBlock(row.schema)
-                    ListEntry.ProfileCard -> ProfileCard(state.profile, onTerminalLogo, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
+                    ListEntry.ProfileCard -> Column {
+                        ProfileCard(state.profile, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
+                        TextButton(onClick = onTerminalLogo, modifier = Modifier.fillMaxWidth()) { Text("Terminal logo") }
+                    }
                     is ListEntry.SectionTitle -> SectionHeader(row.title, row.intro)
                     is ListEntry.Ask -> QuestionCard(
                         question = row.question,
@@ -205,7 +208,7 @@ private fun HeaderBlock(schema: FeedbackSchema) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ProfileCard(profile: MerchantProfile?, onTerminalLogo: () -> Unit, onLongPress: () -> Unit) {
+private fun ProfileCard(profile: MerchantProfile?, onLongPress: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CardBackground),
         border = BorderStroke(1.dp, CardBorder),
@@ -220,7 +223,6 @@ private fun ProfileCard(profile: MerchantProfile?, onTerminalLogo: () -> Unit, o
                 Text(profile.business_name, style = MaterialTheme.typography.titleMedium)
                 Text(profile.location, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             }
-            TextButton(onClick = onTerminalLogo, modifier = Modifier.fillMaxWidth()) { Text("Terminal logo") }
         }
     }
 }
