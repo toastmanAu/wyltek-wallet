@@ -91,10 +91,12 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
     @Synchronized
     fun terminalReported(held: String?, tokenId: String, nowUnix: Long) {
         if (held == null || (held != NONE && !ID_RE.matches(held))) return
-        kv.store(KEY_HELD, held)
-        kv.store(KEY_HELD_TOKEN, tokenId)
+        // The terminal reports every poll; write only what differs, so an unchanged report touches no storage.
+        if (kv.load(KEY_HELD) != held) kv.store(KEY_HELD, held)
+        if (kv.load(KEY_HELD_TOKEN) != tokenId) kv.store(KEY_HELD_TOKEN, tokenId)
         if (held != announced()) {
-            kv.delete(KEY_SINCE); kv.delete(KEY_SINCE_FOR)
+            if (kv.load(KEY_SINCE) != null) kv.delete(KEY_SINCE)
+            if (kv.load(KEY_SINCE_FOR) != null) kv.delete(KEY_SINCE_FOR)
             return
         }
         val key = "$held|$tokenId"

@@ -40,6 +40,8 @@ import com.wyltek.wallet.agent.server.merchantProfileReply
 import com.wyltek.wallet.agent.server.terminalIdToKeep
 import com.wyltek.wallet.agent.server.terminalTokenAllowed
 import com.wyltek.wallet.agent.server.TerminalLogoResult
+import com.wyltek.wallet.agent.server.terminalLogoAnnounceReply
+import com.wyltek.wallet.agent.server.terminalLogoReply
 import com.wyltek.wallet.agent.server.TerminalNetworkResult
 import com.wyltek.wallet.agent.server.chainReadNetworkOk
 import com.wyltek.wallet.agent.server.effectiveAccount
@@ -473,17 +475,15 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         )
     }
 
-    override suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? {
-        val reg = terminalAuth(token) ?: return null
-        logoStore.terminalReported(terminalLogo, reg.tokenId, nowUnix)
-        return logoStore.announced()
-    }
+    override suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? =
+        terminalLogoAnnounceReply(
+            terminalAuth(token)?.tokenId,
+            { id -> logoStore.terminalReported(terminalLogo, id, nowUnix) },
+            { logoStore.announced() }
+        )
 
-    override suspend fun terminalLogo(token: String): TerminalLogoResult {
-        terminalAuth(token) ?: return TerminalLogoResult.BadToken
-        val blob = logoStore.publishedBlob() ?: return TerminalLogoResult.None
-        return TerminalLogoResult.Ok(blob)
-    }
+    override suspend fun terminalLogo(token: String): TerminalLogoResult =
+        terminalLogoReply(terminalAuth(token)?.tokenId) { logoStore.publishedBlob() }
 
     /** The address the terminal pairing token is bound to; null when no terminal is paired (or its key is revoked). */
     suspend fun pairedTerminalAccount(): String? {

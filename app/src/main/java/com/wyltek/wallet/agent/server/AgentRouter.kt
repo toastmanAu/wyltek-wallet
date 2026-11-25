@@ -205,7 +205,17 @@ suspend fun routeAgentRequest(
                 TerminalNetworkResult.BadToken -> RouteResult(401)
                 // Built by hand, compact: the terminal's parser matches the exact substring.
                 is TerminalNetworkResult.Ok -> {
-                    val announced = port.terminalLogoAnnounce(token, terminalLogoHeaderOrNull(header("x-terminal-logo")), now)
+                    // The logo is optional: a failure here must not cost the terminal its network answer.
+                    val announced = try {
+                        port.terminalLogoAnnounce(token, terminalLogoHeaderOrNull(header("x-terminal-logo")), now)
+                            ?.let { terminalLogoHeaderOrNull(it) } // never let a stored odd value reach a header
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Class name only; Log is absent on the host JVM, where logging must not become a second failure.
+                        runCatching { android.util.Log.w("AgentRouter", "logo announce failed: ${e.javaClass.simpleName}") }
+                        null
+                    }
                     RouteResult(
                         200, "application/json", "{\"network\":\"${terminalNetworkWord(r.network)}\"}",
                         headers = if (announced == null) emptyMap() else mapOf("x-terminal-logo" to announced)

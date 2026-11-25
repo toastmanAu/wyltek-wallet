@@ -14,6 +14,7 @@ class TerminalLogoRoutesTest {
         val network: TerminalNetworkResult = TerminalNetworkResult.Ok(NetworkType.MAINNET),
         val announce: String? = "none",
         val logo: TerminalLogoResult = TerminalLogoResult.BadToken,
+        val announceThrows: Throwable? = null,
     ) : AgentDispatchPort {
         var announceCalls = 0
         var seenLogoHeader: String? = "unset"
@@ -25,7 +26,7 @@ class TerminalLogoRoutesTest {
         override suspend fun proxyChainRead(token: String, method: String, rawBody: String) = ChainProxyResult.BadToken
         override suspend fun terminalNetwork(token: String, sourceIp: String, nowUnix: Long) = network
         override suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? {
-            announceCalls++; seenLogoHeader = terminalLogo; return announce
+            announceCalls++; announceThrows?.let { throw it }; seenLogoHeader = terminalLogo; return announce
         }
         override suspend fun terminalLogo(token: String) = logo
     }
@@ -115,5 +116,49 @@ class TerminalLogoRoutesTest {
     @Test fun logo_post_isNotFound() = runBlocking {
         val r = routeAgentRequest("POST", "/v1/terminal/logo", hdr(), "", Fake(logo = TerminalLogoResult.Ok(blob)))
         assertEquals(404, r.status); assertNull(r.bytes)
+    }
+
+    @Test fun network_announceThrows_stillAnswers200WithTheExactBodyAndNoHeader() = runBlocking {
+        val r = routeAgentRequest("GET", "/v1/terminal/network", hdr(), "", Fake(announceThrows = IllegalStateException("keystore")))
+        assertEquals(200, r.status)
+        assertEquals("""{"network":"mainnet"}""", r.body)
+        assertTrue(r.headers.isEmpty())
+    }
+
+    @Test fun network_cancellationIsNotSwallowed() {
+        val p = Fake(announceThrows = kotlinx.coroutines.CancellationException("c"))
+        try {
+            runBlocking { routeAgentRequest("GET", "/v1/terminal/network", hdr(), "", p) }
+            org.junit.Assert.fail("expected cancellation")
+        } catch (e: kotlinx.coroutines.CancellationException) { /* expected */ }
+    }
+
+    @Test fun network_oddAnnouncement_neverReachesAHeader() = runBlocking {
+        for (bad in listOf("abc\r\nX: y", "", "NONE", id + "0")) {
+            val r = routeAgentRequest("GET", "/v1/terminal/network", hdr(), "", Fake(announce = bad))
+            assertEquals(200, r.status)
+            assertTrue("[$bad]", r.headers.isEmpty())
+        }
+    }
+
+    @Test fun logoReply_unauthorised_isBadToken_whateverTheStoreHolds() {
+        assertEquals(TerminalLogoResult.BadToken, terminalLogoReply(null) { blob })
+    }
+
+    @Test fun logoReply_authorised_noBlob_isNone_andBlob_isOk() {
+        assertEquals(TerminalLogoResult.None, terminalLogoReply("t1") { null })
+        assertTrue((terminalLogoReply("t1") { blob } as TerminalLogoResult.Ok).blob.contentEquals(blob))
+    }
+
+    @Test fun announceReply_unauthorised_isNull_recordsNothing() {
+        var reports = 0
+        assertNull(terminalLogoAnnounceReply(null, { reports++ }, { id }))
+        assertEquals(0, reports)
+    }
+
+    @Test fun announceReply_authorised_recordsUnderTheTokenAndAnnounces() {
+        var seen: String? = null
+        assertEquals(id, terminalLogoAnnounceReply("t1", { seen = it }, { id }))
+        assertEquals("t1", seen)
     }
 }

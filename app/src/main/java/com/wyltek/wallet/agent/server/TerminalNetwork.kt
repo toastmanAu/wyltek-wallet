@@ -92,6 +92,20 @@ sealed interface TerminalLogoResult {
     class Ok(val blob: ByteArray) : TerminalLogoResult
 }
 
+/** GET /v1/terminal/logo: [authorisedTokenId] is the paired token's id, null when [terminalAuth] refused; whatever the store holds then. */
+fun terminalLogoReply(authorisedTokenId: String?, publishedBlob: () -> ByteArray?): TerminalLogoResult {
+    if (authorisedTokenId == null) return TerminalLogoResult.BadToken
+    val blob = publishedBlob() ?: return TerminalLogoResult.None
+    return TerminalLogoResult.Ok(blob)
+}
+
+/** The announce path: an unauthorised token learns nothing and records nothing (null); otherwise record the report and announce. */
+fun terminalLogoAnnounceReply(authorisedTokenId: String?, report: (String) -> Unit, announced: () -> String): String? {
+    if (authorisedTokenId == null) return null
+    report(authorisedTokenId)
+    return announced()
+}
+
 /**
  * The word GET /v1/terminal/network sends, and the one a terminal claims in `x-terminal-network`. It names the
  * ADDRESS PREFIX family (ckb1 = "mainnet", ckt1 = "testnet"), which is all the terminal can know: a devnet account

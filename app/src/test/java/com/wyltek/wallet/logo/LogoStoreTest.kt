@@ -13,6 +13,14 @@ private class MemKv : KeyValueBlobs {
     override fun delete(key: String) { m.remove(key) }
 }
 
+private class CountingKv : KeyValueBlobs {
+    val m = mutableMapOf<String, String>()
+    var writes = 0
+    override fun load(key: String) = m[key]
+    override fun store(key: String, value: String) { writes++; m[key] = value }
+    override fun delete(key: String) { writes++; m.remove(key) }
+}
+
 private class MemFiles : LogoFiles {
     val m = mutableMapOf<String, ByteArray>()
     var failWrites = false
@@ -208,5 +216,27 @@ class LogoStoreTest {
         val s = store()
         assertEquals(vectorId, s.announced())
         assertEquals(LogoStatus.OnTerminal(100), s.status("t1"))
+    }
+
+    @Test fun `an identical consecutive report writes nothing`() {
+        val ckv = CountingKv()
+        val s = LogoStore(files, ckv)
+        s.publish(blob())
+        s.terminalReported(vectorId, "t1", 100)
+        val after = ckv.writes
+        s.terminalReported(vectorId, "t1", 130)
+        assertEquals(after, ckv.writes)
+        assertEquals(LogoStatus.OnTerminal(100), s.status("t1"))
+    }
+
+    @Test fun `an identical report of a stale id writes nothing`() {
+        val ckv = CountingKv()
+        val s = LogoStore(files, ckv)
+        s.publish(blob())
+        s.terminalReported("0000000000000000", "t1", 100)
+        val after = ckv.writes
+        s.terminalReported("0000000000000000", "t1", 130)
+        assertEquals(after, ckv.writes)
+        assertEquals(LogoStatus.Waiting, s.status("t1"))
     }
 }
