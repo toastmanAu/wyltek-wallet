@@ -12,7 +12,16 @@ import java.security.SecureRandom
  * primitive SeedVault uses. Holds the SQLCipher passphrase and (via AgentKeyStore)
  * the sealed biscuit root key. Values never appear in plaintext prefs.
  */
-class AgentSecureStore(context: Context) {
+/** The blob operations [com.wyltek.wallet.agent.AgentKeyStore] needs (a seam for its unit tests). */
+interface AgentBlobs {
+    fun loadBlob(key: String): ByteArray?
+    fun storeBlob(key: String, value: ByteArray)
+    /** As [storeBlob], but on disk before it returns. False = not written. */
+    fun storeBlobNow(key: String, value: ByteArray): Boolean
+    fun deleteBlob(key: String)
+}
+
+class AgentSecureStore(context: Context) : AgentBlobs {
     private val prefs = EncryptedSharedPreferences.create(
         context,
         "agent_secure_store",
@@ -21,14 +30,17 @@ class AgentSecureStore(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
-    fun storeBlob(key: String, value: ByteArray) {
+    override fun storeBlob(key: String, value: ByteArray) {
         prefs.edit().putString(key, Base64.encodeToString(value, Base64.NO_WRAP)).apply()
     }
 
-    fun loadBlob(key: String): ByteArray? =
+    override fun storeBlobNow(key: String, value: ByteArray): Boolean =
+        prefs.edit().putString(key, Base64.encodeToString(value, Base64.NO_WRAP)).commit()
+
+    override fun loadBlob(key: String): ByteArray? =
         prefs.getString(key, null)?.let { Base64.decode(it, Base64.NO_WRAP) }
 
-    fun deleteBlob(key: String) { prefs.edit().remove(key).apply() }
+    override fun deleteBlob(key: String) { prefs.edit().remove(key).apply() }
 
     /** Returns the SQLCipher passphrase, generating + persisting a 32-byte random one on first use. */
     fun sqlcipherPassphrase(): ByteArray {

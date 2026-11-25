@@ -66,10 +66,19 @@ class AgentGatewayService : Service() {
     }
 
     private fun handleStart() {
+        // FIRST, on every path: start() uses startForegroundService(), and Android kills the app
+        // (ForegroundServiceDidNotStartInTimeException) if this service then stops without having called
+        // startForeground(). A start that cannot go ahead backs out below, after this.
+        startForeground(
+            NOTIF_ID,
+            AgentNotifications.serverNotification(this, "starting"),
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        )
         val lan = LanAddress.bindAddress()
         val tailnet = Tailnet.bindAddress()
         if (lan == null && tailnet == null) {
             Log.w(TAG, "no LAN or Tailnet address — cannot start agent gateway")
+            stopForeground(STOP_FOREGROUND_REMOVE)
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             nm.notify(
                 NOTIF_ID_TAILNET_ERROR,
@@ -82,7 +91,7 @@ class AgentGatewayService : Service() {
         val boundAddr = lan ?: tailnet
         stopping = false // defensive reset — a stray stop shouldn't poison the next start
 
-        startForeground(
+        startForeground(   // same id: replaces the "starting" text with the bound address
             NOTIF_ID,
             AgentNotifications.serverNotification(this, "$boundAddr:$SERVER_PORT"),
             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -278,5 +287,8 @@ class AgentGatewayService : Service() {
         }
 
         fun isRunning(): Boolean = running
+
+        /** An address the server could bind right now. Without one a start can only fail. */
+        fun hasBindAddress(): Boolean = LanAddress.bindAddress() != null || Tailnet.bindAddress() != null
     }
 }

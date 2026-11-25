@@ -13,7 +13,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class StrongBoxManager(context: Context) {
+/** The part of [StrongBoxManager] a key store needs, so that its logic can be tested without a keystore. */
+interface KeyWrapper {
+    fun isStrongBoxAvailable(): Boolean
+    fun createStrongBoxKey(): Boolean
+    fun wrapPrivateKey(privateKey: ByteArray): ByteArray?
+    fun unwrapPrivateKey(wrappedKey: ByteArray): ByteArray?
+}
+
+class StrongBoxManager(context: Context) : KeyWrapper {
 
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = context.getSharedPreferences("strongbox_manager", Context.MODE_PRIVATE)
@@ -29,7 +37,7 @@ class StrongBoxManager(context: Context) {
      * blob wrapped by an earlier launch undecryptable (keystore2 VERIFICATION_FAILED; the agent root secret, so no
      * new pairing key could be minted after a restart). Bench 2026-11-20.
      */
-    fun isStrongBoxAvailable(): Boolean =
+    override fun isStrongBoxAvailable(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
 
@@ -37,7 +45,7 @@ class StrongBoxManager(context: Context) {
         return keyStore.containsAlias(KEY_ALIAS)
     }
 
-    fun createStrongBoxKey(): Boolean {
+    override fun createStrongBoxKey(): Boolean {
         return try {
             if (isKeyCreated()) return true
 
@@ -102,14 +110,18 @@ class StrongBoxManager(context: Context) {
         }
     }
 
-    fun wrapPrivateKey(privateKey: ByteArray): ByteArray? {
+    override fun wrapPrivateKey(privateKey: ByteArray): ByteArray? {
         return encryptData(privateKey)
     }
 
-    fun unwrapPrivateKey(wrappedKey: ByteArray): ByteArray? {
+    override fun unwrapPrivateKey(wrappedKey: ByteArray): ByteArray? {
         return decryptData(wrappedKey)
     }
 
+    /**
+     * Deletes the hardware key. Everything it wrapped becomes undecryptable for good, so the caller must first
+     * move every such blob elsewhere (AgentKeyStore.releaseStrongBox for the agent root secret).
+     */
     fun deleteKey(): Boolean {
         return try {
             keyStore.deleteEntry(KEY_ALIAS)

@@ -299,7 +299,7 @@ fun SecuritySettingsScreen(onBack: () -> Unit = {}, viewModel: WalletViewModel) 
             title = { Text("Disable StrongBox") },
             text = {
                 Text(
-                    text = "Disabling StrongBox will remove the hardware-backed encryption key. Your existing keys will remain encrypted with software fallback. Continue?",
+                    text = "Disabling StrongBox removes the hardware-backed key. The terminal pairing key it protects is first moved to the app's own encrypted storage, so paired terminals keep working. If that move fails, StrongBox stays on. Continue?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = CyberText
                 )

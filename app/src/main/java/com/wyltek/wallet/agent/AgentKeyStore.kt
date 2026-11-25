@@ -1,8 +1,8 @@
 package com.wyltek.wallet.agent
 
-import com.wyltek.wallet.agent.store.AgentSecureStore
+import com.wyltek.wallet.agent.store.AgentBlobs
 import com.wyltek.wallet.core.native.agentRootKeypair
-import com.wyltek.wallet.core.security.StrongBoxManager
+import com.wyltek.wallet.core.security.KeyWrapper
 
 /**
  * Provisions and stores the biscuit root Ed25519 keypair — independent of the wallet
@@ -11,11 +11,14 @@ import com.wyltek.wallet.core.security.StrongBoxManager
  * stored directly via the EncryptedSharedPreferences AES-GCM in AgentSecureStore.
  * The public half is always stored in the clear (it's public).
  *
+ * Losing this secret means no pairing can ever be minted again, so the StrongBox key that seals it must never
+ * be deleted while it is the only way to read it: [releaseStrongBox] moves the secret off it first.
+ *
  * All operations are idempotent: the first call provisions, subsequent calls load.
  */
 class AgentKeyStore(
-    private val secure: AgentSecureStore,
-    private val strongBox: StrongBoxManager
+    private val secure: AgentBlobs,
+    private val strongBox: KeyWrapper
 ) {
     /** Returns the hex-encoded Ed25519 public key, provisioning on first use. */
     fun rootPublicHex(): String {
@@ -29,6 +32,8 @@ class AgentKeyStore(
      */
     fun rootSecretHex(): String {
         provisionIfNeeded()
+        // A secret moved off StrongBox (releaseStrongBox) wins over whatever sealed copy is still stored.
+        secure.loadBlob(KEY_SEC_SOFT)?.let { return String(it, Charsets.UTF_8) }
         val stored = secure.loadBlob(KEY_SEC_SEALED)!!
         val raw = if (secure.loadBlob(KEY_SEC_STRONGBOX_USED) != null) {
             strongBox.unwrapPrivateKey(stored)
@@ -40,7 +45,8 @@ class AgentKeyStore(
     }
 
     private fun provisionIfNeeded() {
-        if (secure.loadBlob(KEY_PUB) != null && secure.loadBlob(KEY_SEC_SEALED) != null) return
+        if (secure.loadBlob(KEY_PUB) != null &&
+            (secure.loadBlob(KEY_SEC_SEALED) != null || secure.loadBlob(KEY_SEC_SOFT) != null)) return
 
         val kp = agentRootKeypair()
 
@@ -61,9 +67,31 @@ class AgentKeyStore(
         secure.storeBlob(KEY_SEC_SEALED, secretBytes)
     }
 
+    /**
+     * Moves the root secret off the StrongBox key, into this store's own encryption. True = nothing of the
+     * agent's is sealed by the StrongBox key (any longer), so that key may be deleted. False = the secret could
+     * not be moved and NOTHING was changed: the key must be kept.
+     *
+     * Safe against a kill at any step: the software copy is written to its own slot, on disk and read back,
+     * before the sealed copy is touched, and [rootSecretHex] prefers that slot. Never provisions.
+     */
+    fun releaseStrongBox(): Boolean {
+        if (secure.loadBlob(KEY_SEC_SOFT) == null) {
+            val sealed = secure.loadBlob(KEY_SEC_SEALED) ?: return true            // never provisioned
+            if (secure.loadBlob(KEY_SEC_STRONGBOX_USED) == null) return true        // already software-only
+            val raw = strongBox.unwrapPrivateKey(sealed) ?: return false
+            if (!secure.storeBlobNow(KEY_SEC_SOFT, raw)) return false
+            if (secure.loadBlob(KEY_SEC_SOFT)?.contentEquals(raw) != true) return false
+        }
+        secure.deleteBlob(KEY_SEC_STRONGBOX_USED)
+        secure.deleteBlob(KEY_SEC_SEALED)
+        return true
+    }
+
     companion object {
         private const val KEY_PUB = "biscuit_root_pub_hex"
         private const val KEY_SEC_SEALED = "biscuit_root_sec_sealed"
         private const val KEY_SEC_STRONGBOX_USED = "biscuit_root_sec_strongbox"
+        private const val KEY_SEC_SOFT = "biscuit_root_sec_soft"   // the secret after releaseStrongBox
     }
 }

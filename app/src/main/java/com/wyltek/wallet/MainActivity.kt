@@ -58,7 +58,10 @@ class MainActivity : FragmentActivity() {
             try {
                 val paired = com.wyltek.wallet.feedback.FeedbackStore(com.wyltek.wallet.feedback.SecureKeyValueBlobs(app))
                     .pairingTokenId() != null
-                if (paired && !com.wyltek.wallet.agent.service.AgentGatewayService.isRunning())
+                if (com.wyltek.wallet.agent.service.gatewayAutoStart(
+                        paired,
+                        com.wyltek.wallet.agent.service.AgentGatewayService.isRunning(),
+                        com.wyltek.wallet.agent.service.AgentGatewayService.hasBindAddress()))
                     com.wyltek.wallet.agent.service.AgentGatewayService.start(app)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { android.util.Log.w("MainActivity", "gateway auto-start skipped: ${e.javaClass.simpleName}") }

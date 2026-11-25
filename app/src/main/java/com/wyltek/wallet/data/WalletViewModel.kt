@@ -934,10 +934,22 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /**
+     * The StrongBox key seals the agent's root secret (every terminal pairing is minted from it). It is deleted
+     * only after that secret has been moved off it; if the move fails, the key stays and nothing changes.
+     */
     fun disableStrongBox() {
-        strongBoxManager.deleteKey()
+        val released = try {
+            (getApplication<Application>() as com.wyltek.wallet.WyltekWalletApp).agentGateway.keyStore.releaseStrongBox()
+        } catch (e: Exception) {
+            android.util.Log.w("WalletViewModel", "StrongBox release failed: ${e.javaClass.simpleName}")
+            false
+        }
+        if (released) strongBoxManager.deleteKey()
         _uiState.value = _uiState.value.copy(
-            securityInfo = strongBoxManager.getSecurityInfo()
+            securityInfo = strongBoxManager.getSecurityInfo(),
+            error = if (released) null
+                    else "StrongBox was left on: the terminal pairing key could not be moved off it. Nothing was changed."
         )
     }
 
