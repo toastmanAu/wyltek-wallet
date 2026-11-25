@@ -85,4 +85,29 @@ class LogoBlobTest {
             assertThrows(IllegalArgumentException::class.java) { LogoBlob.assemble(ByteArray(34560), ByteArray(n)) }
         }
     }
+
+    @Test fun `assemble rejects a non-multiple of 48 that is in range and accepts the limits`() {
+        assertThrows(IllegalArgumentException::class.java) { LogoBlob.assemble(ByteArray(34560), ByteArray(48 * 8 + 1)) }
+        assertThrows(IllegalArgumentException::class.java) { LogoBlob.assemble(ByteArray(34560), ByteArray(48 * 7)) }
+        assertThrows(IllegalArgumentException::class.java) { LogoBlob.assemble(ByteArray(34561), ByteArray(48 * 8)) }
+        assertEquals(34560 + 16 + 48 * 80, LogoBlob.assemble(ByteArray(34560), ByteArray(48 * 80)).size)
+    }
+
+    @Test fun `print composites transparency over white`() {
+        assertEquals(0, LogoBlob.blackDots(LogoBlob.printRows(intArrayOf(0x00000000), 1, 1, 255, false)))
+        val half = intArrayOf(0x80000000.toInt())
+        assertEquals(1, LogoBlob.blackDots(LogoBlob.printRows(half, 1, 1, 129, false)))
+        assertEquals(0, LogoBlob.blackDots(LogoBlob.printRows(half, 1, 1, 120, false)))
+    }
+
+    @Test fun `screen composites half transparent white over black to mid grey`() {
+        val v = px(LogoBlob.screenPixels(intArrayOf(0x80FFFFFF.toInt()), 1, 1), 119, 35)
+        assertEquals(0x8410, v)
+    }
+
+    @Test fun `print packs the most significant bit leftmost`() {
+        val p = LogoBlob.printRows(intArrayOf(black), 1, 1, 128, false)
+        assertEquals(191, (0 until 384).first { bit(p, it, 0) })
+        assertEquals(0x01, p[23].toInt() and 0xFF)
+    }
 }
