@@ -92,9 +92,13 @@ sealed interface TerminalLogoResult {
     class Ok(val blob: ByteArray) : TerminalLogoResult
 }
 
-/** GET /v1/terminal/logo: [authorisedTokenId] is the paired token's id, null when [terminalAuth] refused; whatever the store holds then. */
-fun terminalLogoReply(authorisedTokenId: String?, publishedBlob: () -> ByteArray?): TerminalLogoResult {
-    if (authorisedTokenId == null) return TerminalLogoResult.BadToken
+/**
+ * GET /v1/terminal/logo: [authorisedTokenId] is the paired token's id, null when [terminalAuth] refused;
+ * [boundAccountPresent] is whether the token's bound account is still on this phone (as /network requires).
+ * Either failing is a bad token, whatever the store holds.
+ */
+fun terminalLogoReply(authorisedTokenId: String?, boundAccountPresent: Boolean, publishedBlob: () -> ByteArray?): TerminalLogoResult {
+    if (authorisedTokenId == null || !boundAccountPresent) return TerminalLogoResult.BadToken
     val blob = publishedBlob() ?: return TerminalLogoResult.None
     return TerminalLogoResult.Ok(blob)
 }

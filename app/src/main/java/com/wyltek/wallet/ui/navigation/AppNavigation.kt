@@ -250,7 +250,7 @@ fun AppNavigation(
                         initializer {
                             val tokens = FeedbackStore(SecureKeyValueBlobs(appContext))
                             LogoViewModel(
-                                store = (appContext as WyltekWalletApp).agentGateway.logoStore,
+                                store = (appContext as WyltekWalletApp).logoStore,
                                 pairingTokenId = { tokens.pairingTokenId() },
                             )
                         }

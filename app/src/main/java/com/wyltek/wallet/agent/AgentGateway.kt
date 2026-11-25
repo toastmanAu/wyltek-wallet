@@ -467,13 +467,8 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         return TerminalNetworkResult.Ok(served.network)
     }
 
-    /** The merchant logo published to the terminal; one instance for the app, shared with the logo screen. */
-    val logoStore: com.wyltek.wallet.logo.LogoStore by lazy {
-        com.wyltek.wallet.logo.LogoStore(
-            com.wyltek.wallet.logo.DirLogoFiles(app),
-            com.wyltek.wallet.feedback.SecureKeyValueBlobs(app)
-        )
-    }
+    /** The merchant logo published to the terminal: the app's single instance, also used by the logo screen. */
+    val logoStore: com.wyltek.wallet.logo.LogoStore get() = (app as com.wyltek.wallet.WyltekWalletApp).logoStore
 
     override suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? =
         terminalLogoAnnounceReply(
@@ -482,8 +477,13 @@ class AgentGateway(context: Context) : AgentDispatchPort {
             { logoStore.announced() }
         )
 
-    override suspend fun terminalLogo(token: String): TerminalLogoResult =
-        terminalLogoReply(terminalAuth(token)?.tokenId) { logoStore.publishedBlob() }
+    override suspend fun terminalLogo(token: String): TerminalLogoResult {
+        val reg = terminalAuth(token)
+        // Like /network: the token's bound account must still be on this phone.
+        val accountHere = reg != null &&
+            effectiveAccountFor(reg.account, repository.getAllAccounts(), repository.getCurrentNetwork()) != null
+        return terminalLogoReply(reg?.tokenId, accountHere) { logoStore.publishedBlob() }
+    }
 
     /** The address the terminal pairing token is bound to; null when no terminal is paired (or its key is revoked). */
     suspend fun pairedTerminalAccount(): String? {

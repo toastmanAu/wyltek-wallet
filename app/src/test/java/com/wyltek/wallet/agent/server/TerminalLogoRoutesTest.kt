@@ -142,12 +142,18 @@ class TerminalLogoRoutesTest {
     }
 
     @Test fun logoReply_unauthorised_isBadToken_whateverTheStoreHolds() {
-        assertEquals(TerminalLogoResult.BadToken, terminalLogoReply(null) { blob })
+        assertEquals(TerminalLogoResult.BadToken, terminalLogoReply(null, true) { blob })
+    }
+
+    @Test fun logoReply_authorisedButBoundAccountGone_isBadToken_andReadsNoBlob() {
+        var reads = 0
+        assertEquals(TerminalLogoResult.BadToken, terminalLogoReply("t1", false) { reads++; blob })
+        assertEquals(0, reads)
     }
 
     @Test fun logoReply_authorised_noBlob_isNone_andBlob_isOk() {
-        assertEquals(TerminalLogoResult.None, terminalLogoReply("t1") { null })
-        assertTrue((terminalLogoReply("t1") { blob } as TerminalLogoResult.Ok).blob.contentEquals(blob))
+        assertEquals(TerminalLogoResult.None, terminalLogoReply("t1", true) { null })
+        assertTrue((terminalLogoReply("t1", true) { blob } as TerminalLogoResult.Ok).blob.contentEquals(blob))
     }
 
     @Test fun announceReply_unauthorised_isNull_recordsNothing() {
