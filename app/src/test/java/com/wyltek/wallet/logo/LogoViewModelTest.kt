@@ -1,7 +1,10 @@
 package com.wyltek.wallet.logo
 
 import com.wyltek.wallet.feedback.KeyValueBlobs
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -30,6 +33,17 @@ private class VmFiles(var failWrites: Boolean = false) : LogoFiles {
     override fun read(name: String) = m[name]
     override fun write(name: String, bytes: ByteArray): Boolean { writes++; if (failWrites) return false; m[name] = bytes; return true }
     override fun delete(name: String) { m.remove(name) }
+    override fun list() = m.keys.toList()
+}
+
+/** Reads and/or writes can be made to throw, like EncryptedSharedPreferences does when a value cannot be decrypted. */
+private class FlakyBlobs : KeyValueBlobs {
+    val map = mutableMapOf<String, String>()
+    var failLoads = false
+    var failStores = false
+    override fun load(key: String): String? { if (failLoads) throw SecurityException("cannot decrypt"); return map[key] }
+    override fun store(key: String, value: String) { if (failStores) throw SecurityException("cannot write"); map[key] = value }
+    override fun delete(key: String) { map.remove(key) }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -272,6 +286,140 @@ class LogoViewModelTest {
         store.terminalReported(store.announced(), "tok1", 1_000L)
         v.refreshStatus(); advanceUntilIdle()
         assertEquals(LogoStatus.OnTerminal(1_000L), v.state.value.status)
+    }
+
+    /** Exceptions that escape the view model's scope (which would kill the app) land here. */
+    private val escaped = mutableListOf<Throwable>()
+
+    private fun TestScope.flakyVm(kv: FlakyBlobs, f: VmFiles = files): LogoViewModel {
+        val d = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(d + SupervisorJob() + CoroutineExceptionHandler { _, e -> escaped += e })
+        return LogoViewModel(LogoStore(f, kv), { token }, d, scope)
+    }
+
+    @Test fun opening_withAnUnreadableStore_doesNotCrash_andShowsAnError() = runTest {
+        val kv = FlakyBlobs().also { it.failLoads = true }
+        val v = flakyVm(kv); advanceUntilIdle()
+        assertEquals(LOGO_READ_FAILED, v.state.value.error)
+        assertNull(v.state.value.published)
+        assertNull(v.state.value.status)
+        assertTrue("escaped: $escaped", escaped.isEmpty())
+    }
+
+    @Test fun send_withAFailingStore_doesNotCrash_showsSendFailed_andClearsSending() = runTest {
+        val kv = FlakyBlobs()
+        val v = flakyVm(kv); v.pick { halfHalf() }; advanceUntilIdle()
+        kv.failLoads = true
+        v.send(); advanceUntilIdle()
+        assertEquals(LOGO_SEND_FAILED, v.state.value.error)
+        assertFalse(v.state.value.sending)
+        assertNull(v.state.value.published)
+        assertNotNull(v.state.value.draft)
+        assertTrue("escaped: $escaped", escaped.isEmpty())
+    }
+
+    @Test fun remove_withAFailingStore_doesNotCrash_andKeepsThePublishedLogo() = runTest {
+        val kv = FlakyBlobs()
+        val v = flakyVm(kv); v.pick { halfHalf() }; advanceUntilIdle(); v.send(); advanceUntilIdle()
+        val published = v.state.value.published
+        kv.failLoads = true
+        v.remove(); advanceUntilIdle()
+        assertEquals(LOGO_REMOVE_FAILED, v.state.value.error)
+        assertArrayEquals(published, v.state.value.published)
+        assertTrue("escaped: $escaped", escaped.isEmpty())
+    }
+
+    @Test fun refreshStatus_withAFailingStore_doesNotCrash_andKeepsTheState() = runTest {
+        val kv = FlakyBlobs()
+        val v = flakyVm(kv); v.pick { halfHalf() }; advanceUntilIdle(); v.send(); advanceUntilIdle()
+        val before = v.state.value
+        kv.failLoads = true
+        v.refreshStatus(); advanceUntilIdle()
+        assertEquals(before.status, v.state.value.status)
+        assertEquals(before.damaged, v.state.value.damaged)
+        assertNull(v.state.value.error)
+        assertTrue("escaped: $escaped", escaped.isEmpty())
+    }
+
+    @Test fun anEncodeThatFails_clearsEncoding_andShowsUnreadable_withoutCrashing() = runTest {
+        val v = flakyVm(FlakyBlobs())
+        val bad = LogoImage.Scaled(IntArray(100 * 20), 100, 20, IntArray(1), 100, 20) // print array too short
+        v.pick { bad }; advanceUntilIdle()
+        assertFalse(v.state.value.encoding)
+        assertEquals(LOGO_UNREADABLE, v.state.value.error)
+        assertTrue("escaped: $escaped", escaped.isEmpty())
+    }
+
+    @Test fun theStoreItselfStillThrowsOnAReadFailure() {
+        val kv = FlakyBlobs().also { it.failLoads = true }
+        assertEquals("threw", try { LogoStore(files, kv).announced() } catch (_: SecurityException) { "threw" })
+    }
+
+    @Test fun statusIsUnknownUntilTheStoreHasBeenRead() = runTest {
+        val v = vm()
+        assertNull(v.state.value.status)
+        assertEquals("…", logoStatusText(v.state.value.status))
+        advanceUntilIdle()
+        assertEquals(LogoStatus.NotSent, v.state.value.status)
+    }
+
+    @Test fun statusText_afterRemove_saysRemoved() {
+        val utc = java.time.ZoneOffset.UTC
+        val t = 14 * 3600L + 5 * 60
+        assertEquals("Removed from the terminal at 14:05", logoStatusText(LogoStatus.OnTerminal(t), utc, nothingPublished = true))
+        assertEquals("On the terminal since 14:05", logoStatusText(LogoStatus.OnTerminal(t), utc, nothingPublished = false))
+    }
+
+    @Test fun removeThenTerminalReportsNone_statusSaysRemoved() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle(); v.send(); advanceUntilIdle()
+        v.remove(); advanceUntilIdle()
+        store.terminalReported("none", "tok1", 3_600L)
+        v.refreshStatus(); advanceUntilIdle()
+        assertEquals(LogoStatus.OnTerminal(3_600L), v.state.value.status)
+        assertNull(v.state.value.published)
+    }
+
+    @Test fun anAnnouncedLogoWithNoFileIsDamaged_andCanBeRemoved() = runTest {
+        val a = vm(); a.pick { halfHalf() }; advanceUntilIdle(); a.send(); advanceUntilIdle()
+        files.m.clear()
+        val b = vm(); advanceUntilIdle()
+        assertNull(b.state.value.published)
+        assertTrue(b.state.value.damaged)
+        assertEquals(LogoStatus.Waiting, b.state.value.status)
+        b.remove(); advanceUntilIdle()
+        assertFalse(b.state.value.damaged)
+        assertEquals("none", store.announced())
+    }
+
+    @Test fun damagedIsFoundByTheStatusPollToo_andClearsOnSend() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle(); v.send(); advanceUntilIdle()
+        assertFalse(v.state.value.damaged)
+        files.m.clear()
+        v.refreshStatus(); advanceUntilIdle()
+        assertTrue(v.state.value.damaged)
+        v.pick { ramp() }; advanceUntilIdle(); v.send(); advanceUntilIdle()
+        assertFalse(v.state.value.damaged)
+    }
+
+    @Test fun nothingAnnounced_isNotDamaged() = runTest {
+        val v = vm(); advanceUntilIdle()
+        assertFalse(v.state.value.damaged)
+    }
+
+    @Test fun sendRightAfterTheSliderMovesPublishesNothing_thenPublishesTheNewDraft() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        files.writes = 0
+        v.setThreshold(200)
+        assertTrue(v.state.value.encoding)
+        assertFalse(v.state.value.canSend)
+        v.send()
+        advanceUntilIdle()
+        assertEquals(0, files.writes)
+        assertFalse(v.state.value.encoding)
+        val src = ramp()
+        val expected = LogoBlob.assemble(LogoBlob.screenPixels(src.screen, 100, 20), LogoBlob.printRows(src.print, 100, 20, 200, false))
+        v.send(); advanceUntilIdle()
+        assertArrayEquals(expected, store.publishedBlob())
     }
 
     @Test fun statusText() {

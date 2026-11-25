@@ -17,6 +17,8 @@ interface LogoFiles {
     /** False when the bytes could not be stored completely; a failed write leaves no file under [name]. */
     fun write(name: String, bytes: ByteArray): Boolean
     fun delete(name: String)
+    /** Every file name held, finished or not. */
+    fun list(): List<String>
 }
 
 /** Writes to a temp file, syncs, then renames, so a kill mid-write cannot leave a half blob under the real name. */
@@ -38,6 +40,13 @@ class DirLogoFiles(private val dir: File) : LogoFiles {
     }
 
     override fun delete(name: String) { File(dir, name).delete() }
+
+    override fun list(): List<String> = dir.list()?.toList() ?: emptyList()
+}
+
+/** Logs the class name only: never a Uri, a file name or a message, which could name the merchant's files. */
+internal fun logLogoFailure(what: String, e: Throwable) {
+    try { android.util.Log.w("TerminalLogo", "$what: ${e.javaClass.simpleName}") } catch (_: Throwable) { /* plain JVM tests */ }
 }
 
 private const val NONE = "none"
@@ -56,17 +65,30 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
     @Synchronized
     fun announced(): String = kv.load(KEY_ANNOUNCED) ?: NONE
 
+    /** True when something other than none is announced. Throws when storage cannot be read, like [announced]. */
+    @Synchronized
+    fun hasAnnouncedLogo(): Boolean = announced() != NONE
+
     @Synchronized
     fun publish(blob: ByteArray): Boolean {
         if (!LogoBlob.isValid(blob)) return false
         val id = LogoBlob.id(blob)
         val previous = kv.load(KEY_ANNOUNCED)
         if (!files.write(fileFor(id), blob)) return false
-        if (previous == id) return true // same logo again: the status stays as it is
-        kv.store(KEY_ANNOUNCED, id)
-        clearReport()
-        if (previous != null && previous != NONE) files.delete(fileFor(previous))
+        if (previous != id) {
+            kv.store(KEY_ANNOUNCED, id)
+            clearReport()
+        } // same logo again: the status stays as it is
+        sweepExcept(fileFor(id))
         return true
+    }
+
+    /**
+     * Deletes every logo file but [keep]. Only called after the announcement of [keep] was recorded, so a kill
+     * before the (asynchronous) record reaches disk never leaves an announced id without its file. Also clears orphans.
+     */
+    private fun sweepExcept(keep: String) {
+        for (name in files.list()) if (name.startsWith("logo_") && name != keep) files.delete(name)
     }
 
     @Synchronized
@@ -75,7 +97,7 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
         if (previous == NONE) return
         kv.store(KEY_ANNOUNCED, NONE)
         clearReport()
-        if (previous != null) files.delete(fileFor(previous))
+        // The old file stays until the next publish sweeps it: deleting it here could outrun the announcement's write.
     }
 
     /** The announced blob, only if it still hashes to the announced id. */

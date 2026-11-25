@@ -76,9 +76,11 @@ object LogoImage {
             val (sw, sh) = LogoBlob.fit(decoded.width, decoded.height, LogoBlob.SCREEN_W, LogoBlob.SCREEN_H)
             val (pw, ph) = LogoBlob.fit(decoded.width, decoded.height, LogoBlob.PRINT_W, LogoBlob.PRINT_H_MAX)
             Scaled(pixels(decoded, sw, sh), sw, sh, pixels(decoded, pw, ph), pw, ph)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            logLogoFailure("load", e)
             null
-        } catch (_: OutOfMemoryError) {
+        } catch (e: OutOfMemoryError) {
+            logLogoFailure("load", e)
             null
         } finally {
             decoded?.recycle()

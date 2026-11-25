@@ -27,28 +27,42 @@ data class LogoUiState(
     val threshold: Int = 128,
     val invert: Boolean = false,
     val nothingPrints: Boolean = false,
-    val status: LogoStatus,
+    /** Null until the first read of the store has finished. */
+    val status: LogoStatus?,
     val error: String? = null,
     val published: ByteArray? = null,
     val busy: Boolean = false,
     val sending: Boolean = false,
+    /** True from the moment a (re)encode is requested until its result is in [draft]. */
+    val encoding: Boolean = false,
+    /** A logo is announced but its file is missing or does not match. */
+    val damaged: Boolean = false,
 ) {
     // Generated equals/hashCode compare the byte arrays by reference; canSend compares their contents.
     /** A draft exists, differs from what is already published, and no publish is under way. */
-    val canSend: Boolean get() = !busy && !sending && draft != null && !draft.contentEquals(published)
+    val canSend: Boolean get() = !busy && !sending && !encoding && draft != null && !draft.contentEquals(published)
 }
 
 const val LOGO_THRESHOLD_MIN = 32
 const val LOGO_THRESHOLD_MAX = 224
 const val LOGO_UNREADABLE = "That image could not be read."
 const val LOGO_SEND_FAILED = "The logo could not be saved. Try again."
+const val LOGO_REMOVE_FAILED = "The logo could not be removed. Try again."
+const val LOGO_READ_FAILED = "The saved logo could not be read."
+const val LOGO_DAMAGED = "The logo saved on this phone is damaged. Send it again."
+const val LOGO_STATUS_LOADING = "…"
 
 private val HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
-fun logoStatusText(status: LogoStatus, zone: ZoneId = ZoneId.systemDefault()): String = when (status) {
+/** [status] null: not known yet. [nothingPublished]: the previews say there is no logo, so a report is the terminal's none. */
+fun logoStatusText(status: LogoStatus?, zone: ZoneId = ZoneId.systemDefault(), nothingPublished: Boolean = false): String = when (status) {
+    null -> LOGO_STATUS_LOADING
     LogoStatus.NotSent -> "Not sent"
     LogoStatus.Waiting -> "Waiting for terminal…"
-    is LogoStatus.OnTerminal -> "On the terminal since " + HH_MM.format(Instant.ofEpochSecond(status.sinceUnix).atZone(zone))
+    is LogoStatus.OnTerminal -> {
+        val at = HH_MM.format(Instant.ofEpochSecond(status.sinceUnix).atZone(zone))
+        if (nothingPublished) "Removed from the terminal at $at" else "On the terminal since $at"
+    }
 }
 
 class LogoViewModel(
@@ -64,14 +78,30 @@ class LogoViewModel(
     private var screenBytes: ByteArray? = null
     private var encodeJob: Job? = null
 
-    private val _state = MutableStateFlow(LogoUiState(draft = null, status = LogoStatus.NotSent))
+    private val _state = MutableStateFlow(LogoUiState(draft = null, status = null))
     val state: StateFlow<LogoUiState> = _state.asStateFlow()
 
     init {
         runScope.launch {
-            val (published, status) = withContext(worker) { store.publishedBlob() to store.status(pairingTokenId()) }
-            _state.update { it.copy(published = published, status = status) }
+            try {
+                val (published, status, damaged) = withContext(worker) { readStore() }
+                _state.update { it.copy(published = published, status = status, damaged = damaged) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A read failure is shown, never turned into "nothing published"; the store itself keeps throwing.
+                logLogoFailure("open", e)
+                _state.update { it.copy(error = LOGO_READ_FAILED) }
+            }
         }
+    }
+
+    private data class StoreRead(val published: ByteArray?, val status: LogoStatus, val damaged: Boolean)
+
+    private fun readStore(): StoreRead {
+        val published = store.publishedBlob()
+        val damaged = published == null && store.hasAnnouncedLogo()
+        return StoreRead(published, store.status(pairingTokenId()), damaged)
     }
 
     /** [load] reads and scales the picked image; it runs off the main thread. */
@@ -115,16 +145,25 @@ class LogoViewModel(
         val threshold = _state.value.threshold
         val invert = _state.value.invert
         encodeJob?.cancel()
+        // Until this request's result is in the state, the previews show an older draft and Send must not publish it.
+        _state.update { it.copy(encoding = true) }
         encodeJob = runScope.launch {
-            val result = withContext(worker) {
-                val print = LogoBlob.printRows(src.print, src.pw, src.ph, threshold, invert)
-                val area = src.pw * src.ph
-                val dots = LogoBlob.blackDots(print)
-                val nothing = dots * 100 < area || dots * 100 > area * 95
-                LogoBlob.assemble(screen, print) to nothing
+            try {
+                val result = withContext(worker) {
+                    val print = LogoBlob.printRows(src.print, src.pw, src.ph, threshold, invert)
+                    val area = src.pw * src.ph
+                    val dots = LogoBlob.blackDots(print)
+                    val nothing = dots * 100 < area || dots * 100 > area * 95
+                    LogoBlob.assemble(screen, print) to nothing
+                }
+                // Defensive: cancel() already stops a superseded job before this line.
+                if (isActive) _state.update { it.copy(draft = result.first, nothingPrints = result.second, encoding = false) }
+            } catch (e: CancellationException) {
+                throw e // a newer request owns the flag now
+            } catch (e: Exception) {
+                logLogoFailure("encode", e)
+                _state.update { it.copy(encoding = false, error = LOGO_UNREADABLE) }
             }
-            // Defensive: cancel() already stops a superseded job before this line.
-            if (isActive) _state.update { it.copy(draft = result.first, nothingPrints = result.second) }
         }
     }
 
@@ -138,10 +177,15 @@ class LogoViewModel(
                 val ok = withContext(worker) { store.publish(blob) }
                 if (ok) {
                     val status = withContext(worker) { store.status(pairingTokenId()) }
-                    _state.update { it.copy(published = blob, status = status, error = null) }
+                    _state.update { it.copy(published = blob, status = status, error = null, damaged = false) }
                 } else {
                     _state.update { it.copy(error = LOGO_SEND_FAILED) }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logLogoFailure("send", e)
+                _state.update { it.copy(error = LOGO_SEND_FAILED) }
             } finally {
                 // Only once `published` is updated, so a tap in between cannot republish the same blob.
                 _state.update { it.copy(sending = false) }
@@ -151,16 +195,30 @@ class LogoViewModel(
 
     fun remove() {
         runScope.launch {
-            val status = withContext(worker) { store.publishNone(); store.status(pairingTokenId()) }
-            _state.update { it.copy(published = null, status = status, error = null) }
+            try {
+                val status = withContext(worker) { store.publishNone(); store.status(pairingTokenId()) }
+                _state.update { it.copy(published = null, status = status, error = null, damaged = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logLogoFailure("remove", e)
+                _state.update { it.copy(error = LOGO_REMOVE_FAILED) }
+            }
         }
     }
 
     /** The terminal reports through the server thread; the screen polls this while visible. */
     fun refreshStatus() {
         runScope.launch {
-            val status = withContext(worker) { store.status(pairingTokenId()) }
-            _state.update { it.copy(status = status) }
+            try {
+                val read = withContext(worker) { readStore() }
+                _state.update { it.copy(status = read.status, damaged = read.damaged) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Polled every few seconds: keep what is shown rather than flash an error each time.
+                logLogoFailure("refresh", e)
+            }
         }
     }
 }

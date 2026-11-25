@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.wyltek.wallet.logo.LOGO_DAMAGED
 import com.wyltek.wallet.logo.LOGO_THRESHOLD_MAX
 import com.wyltek.wallet.logo.LOGO_THRESHOLD_MIN
 import com.wyltek.wallet.logo.LogoBlob
@@ -104,6 +105,7 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
     val printPreview: ImageBitmap? = remember(shown) {
         shown?.let { argbBitmap(LogoPreview.printArgb(it), LogoBlob.PRINT_W, LogoPreview.printHeight(it)) }
     }
+    val canRemove = state.published != null || state.damaged
     val printHeight: Int = shown?.let { LogoPreview.printHeight(it) } ?: LogoBlob.PRINT_H_MIN
 
     Scaffold(
@@ -185,11 +187,17 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
             }
             TextButton(
                 onClick = { confirmRemove = true },
-                enabled = state.published != null,
+                enabled = canRemove,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Remove logo", color = if (state.published != null) ErrorRed else TextSecondary) }
+            ) { Text("Remove logo", color = if (canRemove) ErrorRed else TextSecondary) }
 
-            Text(logoStatusText(state.status), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            if (state.damaged) {
+                Text(LOGO_DAMAGED, color = ErrorRed, style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(
+                logoStatusText(state.status, nothingPublished = state.published == null),
+                style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+            )
         }
     }
 

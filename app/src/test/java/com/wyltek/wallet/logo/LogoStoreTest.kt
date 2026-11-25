@@ -30,6 +30,14 @@ private class MemFiles : LogoFiles {
         m[name] = bytes.copyOf(); return true
     }
     override fun delete(name: String) { m.remove(name) }
+    override fun list() = m.keys.toList()
+}
+
+private class FailingStoreKv(val inner: MemKv) : KeyValueBlobs {
+    var failStores = false
+    override fun load(key: String) = inner.load(key)
+    override fun store(key: String, value: String) { if (failStores) throw IllegalStateException("disk"); inner.store(key, value) }
+    override fun delete(key: String) = inner.delete(key)
 }
 
 class LogoStoreTest {
@@ -206,9 +214,53 @@ class LogoStoreTest {
         assertEquals(1, files.m.size)
     }
 
-    @Test fun `publishNone removes the file`() {
+    @Test fun `publishNone announces none and serves no blob`() {
         val s = store(); s.publish(blob()); s.publishNone()
-        assertEquals(0, files.m.size)
+        assertEquals("none", s.announced())
+        assertNull(s.publishedBlob())
+    }
+
+    @Test fun `publish A then B leaves only B's file`() {
+        val s = store(); s.publish(blob()); s.publish(blob(0x40))
+        assertEquals(setOf("logo_${LogoBlob.id(blob(0x40))}.bin"), files.m.keys)
+    }
+
+    @Test fun `a publish removes an orphan logo file`() {
+        files.m["logo_deadbeefdeadbeef.bin"] = ByteArray(3)
+        val s = store(); s.publish(blob())
+        assertEquals(setOf("logo_$vectorId.bin"), files.m.keys)
+    }
+
+    @Test fun `publishing the same logo again also sweeps orphans`() {
+        val s = store(); s.publish(blob())
+        files.m["logo_deadbeefdeadbeef.bin"] = ByteArray(3)
+        s.publish(blob())
+        assertEquals(setOf("logo_$vectorId.bin"), files.m.keys)
+    }
+
+    @Test fun `nothing is deleted when the id record was not written`() {
+        val fkv = FailingStoreKv(kv)
+        val s = LogoStore(files, fkv); s.publish(blob())
+        fkv.failStores = true
+        try { s.publish(blob(0x40)) } catch (_: IllegalStateException) {}
+        assertEquals(vectorId, s.announced())
+        assertEquals(true, files.m.containsKey("logo_$vectorId.bin"))
+    }
+
+    @Test fun `hasAnnouncedLogo is false for none and for nothing, true after publish`() {
+        val s = store()
+        assertEquals(false, s.hasAnnouncedLogo())
+        s.publish(blob()); assertEquals(true, s.hasAnnouncedLogo())
+        s.publishNone(); assertEquals(false, s.hasAnnouncedLogo())
+    }
+
+    @Test fun `announced keeps throwing when storage cannot be read, never answering none`() {
+        val s = LogoStore(files, object : KeyValueBlobs {
+            override fun load(key: String): String? = throw SecurityException("cannot decrypt")
+            override fun store(key: String, value: String) {}
+            override fun delete(key: String) {}
+        })
+        assertEquals("threw", try { s.announced() } catch (_: SecurityException) { "threw" })
     }
 
     @Test fun `state survives a new store over the same storage`() {
