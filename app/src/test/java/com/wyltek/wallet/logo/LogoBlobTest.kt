@@ -110,4 +110,55 @@ class LogoBlobTest {
         assertEquals(191, (0 until 384).first { bit(p, it, 0) })
         assertEquals(0x01, p[23].toInt() and 0xFF)
     }
+
+    private fun vector(): ByteArray = LogoBlob.assemble(
+        ByteArray(34560).also { it[0] = 0x00; it[1] = 0xF8.toByte() },
+        ByteArray(48 * 8).also { it[0] = 0x80.toByte() }
+    )
+
+    private fun withHeight(h: Int): ByteArray {
+        val b = vector().copyOf(16 + 34560 + 48 * h)
+        b[12] = (h and 0xFF).toByte(); b[13] = (h shr 8).toByte()
+        return b
+    }
+
+    @Test fun `isValid accepts the shared vector and the height limits`() {
+        assertEquals(true, LogoBlob.isValid(vector()))
+        assertEquals(true, LogoBlob.isValid(withHeight(8)))
+        assertEquals(true, LogoBlob.isValid(withHeight(80)))
+    }
+
+    @Test fun `isValid rejects a corrupted header field`() {
+        val cases = mapOf(
+            "magic" to (0 to 'X'.code), "version" to (4 to 2), "version hi" to (5 to 1),
+            "screen w" to (6 to 0xEF), "screen w hi" to (7 to 1),
+            "screen h" to (8 to 73), "screen h hi" to (9 to 1),
+            "print w" to (10 to 0x7F), "print w hi" to (11 to 2),
+            "print h hi" to (13 to 1), "reserved" to (14 to 1), "reserved hi" to (15 to 1)
+        )
+        for ((name, c) in cases) {
+            val b = vector(); b[c.first] = c.second.toByte()
+            assertEquals(name, false, LogoBlob.isValid(b))
+        }
+    }
+
+    @Test fun `isValid rejects a print height that disagrees with the length`() {
+        val b = vector(); b[12] = 9
+        assertEquals(false, LogoBlob.isValid(b))
+    }
+
+    @Test fun `isValid rejects a length one off`() {
+        assertEquals(false, LogoBlob.isValid(vector().copyOf(34959)))
+        assertEquals(false, LogoBlob.isValid(vector().copyOf(34961)))
+    }
+
+    @Test fun `isValid rejects self-consistent heights 7 and 81`() {
+        assertEquals(false, LogoBlob.isValid(withHeight(7)))
+        assertEquals(false, LogoBlob.isValid(withHeight(81)))
+    }
+
+    @Test fun `isValid rejects short and empty input`() {
+        assertEquals(false, LogoBlob.isValid(ByteArray(0)))
+        assertEquals(false, LogoBlob.isValid(ByteArray(10)))
+    }
 }

@@ -100,7 +100,21 @@ object LogoBlob {
     fun id(blob: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(blob).take(8).joinToString("") { "%02x".format(it) }
 
+    /** True only for a finished blob: exact header, a print height in range, and a length that matches it. */
+    fun isValid(blob: ByteArray): Boolean {
+        if (blob.size < HEADER_SIZE) return false
+        if (!"BBLG".indices.all { blob[it] == "BBLG"[it].code.toByte() }) return false
+        if (blob[4].toInt() != 1 || blob[5].toInt() != 0) return false
+        if (le16(blob, 6) != SCREEN_W || le16(blob, 8) != SCREEN_H || le16(blob, 10) != PRINT_W) return false
+        if (le16(blob, 14) != 0) return false
+        val ph = le16(blob, 12)
+        if (ph !in PRINT_H_MIN..PRINT_H_MAX) return false
+        return blob.size == HEADER_SIZE + SCREEN_BYTES + PRINT_ROW_BYTES * ph
+    }
+
     fun blackDots(print: ByteArray): Int = print.sumOf { Integer.bitCount(it.toInt() and 0xFF) }
+
+    private fun le16(b: ByteArray, off: Int): Int = (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
 
     private fun putLe16(b: ByteArray, off: Int, v: Int) {
         b[off] = (v and 0xFF).toByte()
