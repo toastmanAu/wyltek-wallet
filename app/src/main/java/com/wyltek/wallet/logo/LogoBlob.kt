@@ -1,0 +1,109 @@
+package com.wyltek.wallet.logo
+
+import java.security.MessageDigest
+
+/**
+ * Encodes a merchant logo into the fixed-layout blob the terminal downloads.
+ * Pure JVM: callers scale the image first and hand over ARGB pixel arrays.
+ */
+object LogoBlob {
+    const val SCREEN_W = 240
+    const val SCREEN_H = 72
+    const val PRINT_W = 384
+    const val PRINT_H_MIN = 8
+    const val PRINT_H_MAX = 80
+
+    private const val HEADER_SIZE = 16
+    private const val SCREEN_BYTES = SCREEN_W * SCREEN_H * 2
+    private const val PRINT_ROW_BYTES = PRINT_W / 8
+
+    /** Largest w x h with the source's shape inside the box; never below 1 in either dimension. */
+    fun fit(srcW: Int, srcH: Int, boxW: Int, boxH: Int): Pair<Int, Int> {
+        require(srcW > 0 && srcH > 0 && boxW > 0 && boxH > 0) { "sizes must be positive" }
+        val sw = srcW.toLong()
+        val sh = srcH.toLong()
+        // Width-limited when the source is relatively wider than the box.
+        val widthLimited = sw * boxH >= sh * boxW
+        val w: Long
+        val h: Long
+        if (widthLimited) {
+            w = boxW.toLong()
+            h = (sh * boxW + sw / 2) / sw
+        } else {
+            h = boxH.toLong()
+            w = (sw * boxH + sh / 2) / sh
+        }
+        return w.coerceIn(1, boxW.toLong()).toInt() to h.coerceIn(1, boxH.toLong()).toInt()
+    }
+
+    /** argb: w x h pixels already scaled by the caller. Composites on black, centres. */
+    fun screenPixels(argb: IntArray, w: Int, h: Int): ByteArray {
+        require(w in 1..SCREEN_W && h in 1..SCREEN_H && argb.size == w * h) { "bad source size" }
+        val out = ByteArray(SCREEN_BYTES)
+        val ox = (SCREEN_W - w) / 2
+        val oy = (SCREEN_H - h) / 2
+        for (y in 0 until h) for (x in 0 until w) {
+            val p = argb[y * w + x]
+            val a = p ushr 24
+            val r = (((p shr 16) and 0xFF) * a + 127) / 255
+            val g = (((p shr 8) and 0xFF) * a + 127) / 255
+            val b = ((p and 0xFF) * a + 127) / 255
+            val v = ((r shr 3) shl 11) or ((g shr 2) shl 5) or (b shr 3)
+            val o = ((oy + y) * SCREEN_W + ox + x) * 2
+            out[o] = (v and 0xFF).toByte()
+            out[o + 1] = (v shr 8).toByte()
+        }
+        return out
+    }
+
+    /** Composites on white, grey = (77 R + 150 G + 29 B) shr 8, black when grey < threshold (xor invert). */
+    fun printRows(argb: IntArray, w: Int, h: Int, threshold: Int, invert: Boolean): ByteArray {
+        require(w in 1..PRINT_W && h in 1..PRINT_H_MAX && argb.size == w * h) { "bad source size" }
+        val rows = maxOf(h, PRINT_H_MIN)
+        val out = ByteArray(PRINT_ROW_BYTES * rows)
+        val ox = (PRINT_W - w) / 2
+        for (y in 0 until h) for (x in 0 until w) {
+            val p = argb[y * w + x]
+            val a = p ushr 24
+            val r = (((p shr 16) and 0xFF) * a + 255 * (255 - a) + 127) / 255
+            val g = (((p shr 8) and 0xFF) * a + 255 * (255 - a) + 127) / 255
+            val b = ((p and 0xFF) * a + 255 * (255 - a) + 127) / 255
+            val grey = (77 * r + 150 * g + 29 * b) shr 8
+            if ((grey < threshold) != invert) {
+                val col = ox + x
+                out[y * PRINT_ROW_BYTES + col / 8] =
+                    (out[y * PRINT_ROW_BYTES + col / 8].toInt() or (0x80 shr (col % 8))).toByte()
+            }
+        }
+        return out
+    }
+
+    /** Header + screen + print rows. Throws IllegalArgumentException on bad sizes. */
+    fun assemble(screen: ByteArray, print: ByteArray): ByteArray {
+        require(screen.size == SCREEN_BYTES) { "screen must be $SCREEN_BYTES bytes" }
+        require(print.size % PRINT_ROW_BYTES == 0) { "print must be whole 48-byte rows" }
+        val ph = print.size / PRINT_ROW_BYTES
+        require(ph in PRINT_H_MIN..PRINT_H_MAX) { "print height $ph out of range" }
+        val out = ByteArray(HEADER_SIZE + SCREEN_BYTES + print.size)
+        "BBLG".forEachIndexed { i, c -> out[i] = c.code.toByte() }
+        out[4] = 1
+        putLe16(out, 6, SCREEN_W)
+        putLe16(out, 8, SCREEN_H)
+        putLe16(out, 10, PRINT_W)
+        putLe16(out, 12, ph)
+        screen.copyInto(out, HEADER_SIZE)
+        print.copyInto(out, HEADER_SIZE + SCREEN_BYTES)
+        return out
+    }
+
+    /** First 16 lower-case hex of SHA-256 of the whole blob. */
+    fun id(blob: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(blob).take(8).joinToString("") { "%02x".format(it) }
+
+    fun blackDots(print: ByteArray): Int = print.sumOf { Integer.bitCount(it.toInt() and 0xFF) }
+
+    private fun putLe16(b: ByteArray, off: Int, v: Int) {
+        b[off] = (v and 0xFF).toByte()
+        b[off + 1] = (v shr 8).toByte()
+    }
+}
