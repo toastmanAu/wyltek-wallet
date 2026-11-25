@@ -119,7 +119,7 @@ class LogoStoreTest {
     @Test fun `a malformed report does not disturb a recorded good one`() {
         val s = store(); s.publish(blob())
         s.terminalReported(vectorId, "t1", 100)
-        for (bad in listOf(null, "", "NONE", "zzzzzzzzzzzzzzzz")) s.terminalReported(bad, "t1", 150)
+        for (bad in listOf(null, "", "NONE", "zzzzzzzzzzzzzzzz", vectorId.uppercase(), vectorId.dropLast(1), vectorId + "0")) s.terminalReported(bad, "t1", 150)
         assertEquals(LogoStatus.OnTerminal(100), s.status("t1"))
     }
 
@@ -130,6 +130,45 @@ class LogoStoreTest {
         assertEquals(LogoStatus.Waiting, s.status("t1"))
         s.terminalReported(vectorId, "t1", 200)
         assertEquals(LogoStatus.OnTerminal(200), s.status("t1"))
+    }
+
+    @Test fun `republishing an earlier logo does not resurrect its old report`() {
+        val s = store(); s.publish(blob())
+        s.terminalReported(vectorId, "t1", 100)
+        s.publish(blob(0x40))
+        s.publish(blob())
+        assertEquals(LogoStatus.Waiting, s.status("t1"))
+    }
+
+    @Test fun `publishNone then republishing the earlier logo does not resurrect its old report`() {
+        val s = store(); s.publish(blob())
+        s.terminalReported(vectorId, "t1", 100)
+        s.publishNone()
+        s.publish(blob())
+        assertEquals(LogoStatus.Waiting, s.status("t1"))
+    }
+
+
+    @Test fun `a none report from before any announcement does not count once none is announced`() {
+        val s = store()
+        s.terminalReported("none", "t1", 5)
+        assertEquals(LogoStatus.NotSent, s.status("t1"))
+        s.publishNone()
+        assertEquals(LogoStatus.Waiting, s.status("t1"))
+    }
+
+    @Test fun `a since time that belongs to another token is not reported`() {
+        val s = store(); s.publish(blob())
+        s.terminalReported(vectorId, "t1", 100)
+        kv.m["logo_held_token"] = "t2" // torn write: the held record moved on, the since record did not
+        assertEquals(LogoStatus.Waiting, s.status("t2"))
+    }
+
+    @Test fun `a since time that belongs to another announcement is not reported`() {
+        val s = store(); s.publish(blob())
+        s.terminalReported(vectorId, "t1", 100)
+        kv.m["logo_since_for"] = "0123456789abcdef|t1"
+        assertEquals(LogoStatus.Waiting, s.status("t1"))
     }
 
     @Test fun `publish of a 10 byte array returns false and changes nothing`() {

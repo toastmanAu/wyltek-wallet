@@ -53,6 +53,7 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
     private fun fileFor(id: String) = "logo_$id.bin"
 
     /** 16 hex after [publish], "none" after [publishNone] and when nothing was ever published. */
+    @Synchronized
     fun announced(): String = kv.load(KEY_ANNOUNCED) ?: NONE
 
     @Synchronized
@@ -78,6 +79,7 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
     }
 
     /** The announced blob, only if it still hashes to the announced id. */
+    @Synchronized
     fun publishedBlob(): ByteArray? {
         val id = announced()
         if (id == NONE) return null
@@ -89,7 +91,6 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
     @Synchronized
     fun terminalReported(held: String?, tokenId: String, nowUnix: Long) {
         if (held == null || (held != NONE && !ID_RE.matches(held))) return
-        if (kv.load(KEY_ANNOUNCED) == null) return
         kv.store(KEY_HELD, held)
         kv.store(KEY_HELD_TOKEN, tokenId)
         if (held != announced()) {
@@ -102,10 +103,13 @@ class LogoStore(private val files: LogoFiles, private val kv: KeyValueBlobs) {
         kv.store(KEY_SINCE_FOR, key)
     }
 
+    @Synchronized
     fun status(currentTokenId: String?): LogoStatus {
         val announced = kv.load(KEY_ANNOUNCED) ?: return LogoStatus.NotSent
         if (currentTokenId == null) return LogoStatus.Waiting
         if (kv.load(KEY_HELD) != announced || kv.load(KEY_HELD_TOKEN) != currentTokenId) return LogoStatus.Waiting
+        // The since time must belong to exactly this announcement and token (a torn write could leave another's).
+        if (kv.load(KEY_SINCE_FOR) != "$announced|$currentTokenId") return LogoStatus.Waiting
         val since = kv.load(KEY_SINCE)?.toLongOrNull() ?: return LogoStatus.Waiting
         return LogoStatus.OnTerminal(since)
     }
