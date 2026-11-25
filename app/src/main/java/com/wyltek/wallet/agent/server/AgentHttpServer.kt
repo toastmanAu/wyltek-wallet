@@ -49,7 +49,14 @@ class AgentHttpServer(
             RouteResult(500, "application/json", "")
         }
 
-        return newFixedLengthResponse(statusFor(r.status), r.contentType, r.body)
+        val bytes = r.bytes
+        val response = if (bytes != null) {
+            newFixedLengthResponse(statusFor(r.status), r.contentType, java.io.ByteArrayInputStream(bytes), bytes.size.toLong())
+        } else {
+            newFixedLengthResponse(statusFor(r.status), r.contentType, r.body)
+        }
+        for ((name, value) in r.headers) response.addHeader(name, value)
+        return response
     }
 
     /** NanoHTTPD's built-in [Response.Status] enum does not define every HTTP status code the

@@ -12,7 +12,20 @@ import kotlinx.serialization.json.jsonPrimitive
  * actual wire response; this type keeps that translation trivial and testable without any
  * HTTP-server dependency at all.
  */
-data class RouteResult(val status: Int, val contentType: String = "application/json", val body: String = "")
+data class RouteResult(
+    val status: Int,
+    val contentType: String = "application/json",
+    val body: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    /** A binary body; when set it is sent instead of [body]. Compare with contentEquals, not equals. */
+    val bytes: ByteArray? = null
+)
+
+private val LOGO_ID_RE = Regex("[0-9a-f]{16}")
+
+/** The terminal's `x-terminal-logo` request header, only when it is 16 lower-case hex or `none`; anything else is untrusted noise. */
+fun terminalLogoHeaderOrNull(value: String?): String? =
+    value?.takeIf { it == "none" || LOGO_ID_RE.matches(it) }
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -34,6 +47,7 @@ private val json = Json { ignoreUnknownKeys = true }
  *   GET  /v1/merchant/profile      — the stored merchant profile for a paired terminal (x-device-token, no scope)
  *   POST /v1/terminal/hello        — a paired terminal announces itself (x-device-token, no scope)
  *   GET  /v1/terminal/network      — the network a paired terminal is served on: {"network":"mainnet"|"testnet"} (x-device-token, no scope)
+ *   GET  /v1/terminal/logo         — the published merchant logo blob, octet-stream (x-device-token, no scope); 404 when none
  *   GET  /v1/prepaid/staff         — active staff keys that have a PIN (key_id, pin_ver, pin_check; max 16) for terminals (x-device-token)
  *
  * [port] is an [AgentDispatchPort] — on device it is an adapter over AgentGateway;
@@ -186,11 +200,25 @@ suspend fun routeAgentRequest(
         }
         method == "GET" && path == "/v1/terminal/network" -> {
             val token = header("x-device-token") ?: return RouteResult(401)
-            when (val r = port.terminalNetwork(token, sourceIp, System.currentTimeMillis() / 1000)) {
+            val now = System.currentTimeMillis() / 1000
+            when (val r = port.terminalNetwork(token, sourceIp, now)) {
                 TerminalNetworkResult.BadToken -> RouteResult(401)
                 // Built by hand, compact: the terminal's parser matches the exact substring.
-                is TerminalNetworkResult.Ok ->
-                    RouteResult(200, "application/json", "{\"network\":\"${terminalNetworkWord(r.network)}\"}")
+                is TerminalNetworkResult.Ok -> {
+                    val announced = port.terminalLogoAnnounce(token, terminalLogoHeaderOrNull(header("x-terminal-logo")), now)
+                    RouteResult(
+                        200, "application/json", "{\"network\":\"${terminalNetworkWord(r.network)}\"}",
+                        headers = if (announced == null) emptyMap() else mapOf("x-terminal-logo" to announced)
+                    )
+                }
+            }
+        }
+        method == "GET" && path == "/v1/terminal/logo" -> {
+            val token = header("x-device-token") ?: return RouteResult(401)
+            when (val r = port.terminalLogo(token)) {
+                TerminalLogoResult.BadToken -> RouteResult(401)
+                TerminalLogoResult.None -> RouteResult(404)
+                is TerminalLogoResult.Ok -> RouteResult(200, "application/octet-stream", bytes = r.blob)
             }
         }
 

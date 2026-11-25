@@ -39,6 +39,7 @@ import com.wyltek.wallet.agent.server.firstAddressOfBoundAccount
 import com.wyltek.wallet.agent.server.merchantProfileReply
 import com.wyltek.wallet.agent.server.terminalIdToKeep
 import com.wyltek.wallet.agent.server.terminalTokenAllowed
+import com.wyltek.wallet.agent.server.TerminalLogoResult
 import com.wyltek.wallet.agent.server.TerminalNetworkResult
 import com.wyltek.wallet.agent.server.chainReadNetworkOk
 import com.wyltek.wallet.agent.server.effectiveAccount
@@ -462,6 +463,26 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         val served = effectiveAccountFor(reg.account, repository.getAllAccounts(), repository.getCurrentNetwork())
             ?: return TerminalNetworkResult.BadToken
         return TerminalNetworkResult.Ok(served.network)
+    }
+
+    /** The merchant logo published to the terminal; one instance for the app, shared with the logo screen. */
+    val logoStore: com.wyltek.wallet.logo.LogoStore by lazy {
+        com.wyltek.wallet.logo.LogoStore(
+            com.wyltek.wallet.logo.DirLogoFiles(app),
+            com.wyltek.wallet.feedback.SecureKeyValueBlobs(app)
+        )
+    }
+
+    override suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? {
+        val reg = terminalAuth(token) ?: return null
+        logoStore.terminalReported(terminalLogo, reg.tokenId, nowUnix)
+        return logoStore.announced()
+    }
+
+    override suspend fun terminalLogo(token: String): TerminalLogoResult {
+        terminalAuth(token) ?: return TerminalLogoResult.BadToken
+        val blob = logoStore.publishedBlob() ?: return TerminalLogoResult.None
+        return TerminalLogoResult.Ok(blob)
     }
 
     /** The address the terminal pairing token is bound to; null when no terminal is paired (or its key is revoked). */

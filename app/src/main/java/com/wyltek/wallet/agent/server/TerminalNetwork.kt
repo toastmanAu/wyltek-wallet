@@ -85,6 +85,13 @@ sealed class TerminalNetworkResult {
     data class Ok(val network: NetworkType) : TerminalNetworkResult()
 }
 
+sealed interface TerminalLogoResult {
+    data object BadToken : TerminalLogoResult
+    /** No logo is published. */
+    data object None : TerminalLogoResult
+    class Ok(val blob: ByteArray) : TerminalLogoResult
+}
+
 /**
  * The word GET /v1/terminal/network sends, and the one a terminal claims in `x-terminal-network`. It names the
  * ADDRESS PREFIX family (ckb1 = "mainnet", ckt1 = "testnet"), which is all the terminal can know: a devnet account

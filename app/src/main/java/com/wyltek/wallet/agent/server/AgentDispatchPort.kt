@@ -53,4 +53,13 @@ interface AgentDispatchPort {
      * [merchantProfile]. A token whose bound account is gone is a bad token.
      */
     suspend fun terminalNetwork(token: String, sourceIp: String, nowUnix: Long): TerminalNetworkResult = TerminalNetworkResult.BadToken
+
+    /**
+     * Called after a successful network answer. [terminalLogo] is the request's validated x-terminal-logo (null = not sent);
+     * returns the announced logo id (16 hex or `none`) for the response header, or null when the token is not authorised.
+     */
+    suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? = null
+
+    /** The published logo blob for the paired terminal. Same token rule as [terminalNetwork]. */
+    suspend fun terminalLogo(token: String): TerminalLogoResult = TerminalLogoResult.BadToken
 }
