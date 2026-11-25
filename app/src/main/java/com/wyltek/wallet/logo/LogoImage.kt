@@ -3,7 +3,6 @@ package com.wyltek.wallet.logo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 
@@ -25,19 +24,33 @@ object LogoImage {
         return s
     }
 
+    class Oriented(val argb: IntArray, val w: Int, val h: Int)
+
     /**
-     * EXIF orientation tag -> (clockwise rotation in degrees, then mirror left-right). Pure.
-     * Unknown tags mean upright. Same table as androidx.exifinterface.
+     * Pixels of an image stored with EXIF orientation [tag], returned as the viewer should see them.
+     * Pure. Unknown tags (0, 9, ...) leave the image unchanged. For each output pixel (ox, oy) the
+     * source pixel is picked directly, so there is no rotate/mirror ordering to get wrong.
      */
-    fun exifTransform(tag: Int): Pair<Int, Boolean> = when (tag) {
-        2 -> 0 to true
-        3 -> 180 to false
-        4 -> 180 to true
-        5 -> 270 to true
-        6 -> 90 to false
-        7 -> 90 to true
-        8 -> 270 to false
-        else -> 0 to false
+    fun orient(argb: IntArray, w: Int, h: Int, tag: Int): Oriented {
+        require(w > 0 && h > 0 && argb.size == w * h) { "bad source size" }
+        if (tag !in 2..8) return Oriented(argb, w, h)
+        val swap = tag >= 5
+        val ow = if (swap) h else w
+        val oh = if (swap) w else h
+        val out = IntArray(ow * oh)
+        for (oy in 0 until oh) for (ox in 0 until ow) {
+            val (x, y) = when (tag) {
+                2 -> (w - 1 - ox) to oy
+                3 -> (w - 1 - ox) to (h - 1 - oy)
+                4 -> ox to (h - 1 - oy)
+                5 -> oy to ox
+                6 -> oy to (h - 1 - ox)
+                7 -> (w - 1 - oy) to (h - 1 - ox)
+                else -> (w - 1 - oy) to ox // 8
+            }
+            out[oy * ow + ox] = argb[y * w + x]
+        }
+        return Oriented(out, ow, oh)
     }
 
     private fun ceilDiv(a: Int, b: Int): Int = (a + b - 1) / b
@@ -80,16 +93,14 @@ object LogoImage {
         ExifInterface.ORIENTATION_NORMAL
     }
 
-    /** Applies the camera's orientation; recycles [src] when a new bitmap replaces it. */
+    /** Applies the camera's orientation through [orient]; recycles [src] when a new bitmap replaces it. */
     private fun upright(src: Bitmap, tag: Int): Bitmap {
-        val (degrees, mirrored) = exifTransform(tag)
-        if (degrees == 0 && !mirrored) return src
-        val m = Matrix()
-        if (degrees != 0) m.postRotate(degrees.toFloat())
-        if (mirrored) m.postScale(-1f, 1f)
-        val out = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
-        if (out !== src) src.recycle()
-        return out
+        if (tag !in 2..8) return src
+        val px = IntArray(src.width * src.height)
+        src.getPixels(px, 0, src.width, 0, 0, src.width, src.height)
+        val o = orient(px, src.width, src.height, tag)
+        src.recycle()
+        return Bitmap.createBitmap(o.argb, o.w, o.h, Bitmap.Config.ARGB_8888)
     }
 
     private fun pixels(src: Bitmap, w: Int, h: Int): IntArray {

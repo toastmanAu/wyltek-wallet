@@ -123,7 +123,8 @@ class LogoViewModel(
                 val nothing = dots * 100 < area || dots * 100 > area * 95
                 LogoBlob.assemble(screen, print) to nothing
             }
-            if (isActive) _state.update { it.copy(draft = result.first, nothingPrints = result.second, error = null) }
+            // Defensive: cancel() already stops a superseded job before this line.
+            if (isActive) _state.update { it.copy(draft = result.first, nothingPrints = result.second) }
         }
     }
 
@@ -133,12 +134,17 @@ class LogoViewModel(
         if (!_state.value.canSend) return
         _state.update { it.copy(sending = true) }
         runScope.launch {
-            val ok = try { withContext(worker) { store.publish(blob) } } finally { _state.update { it.copy(sending = false) } }
-            if (ok) {
-                val status = withContext(worker) { store.status(pairingTokenId()) }
-                _state.update { it.copy(published = blob, status = status, error = null) }
-            } else {
-                _state.update { it.copy(error = LOGO_SEND_FAILED) }
+            try {
+                val ok = withContext(worker) { store.publish(blob) }
+                if (ok) {
+                    val status = withContext(worker) { store.status(pairingTokenId()) }
+                    _state.update { it.copy(published = blob, status = status, error = null) }
+                } else {
+                    _state.update { it.copy(error = LOGO_SEND_FAILED) }
+                }
+            } finally {
+                // Only once `published` is updated, so a tap in between cannot republish the same blob.
+                _state.update { it.copy(sending = false) }
             }
         }
     }

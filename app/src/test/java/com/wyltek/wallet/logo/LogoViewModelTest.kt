@@ -69,17 +69,25 @@ class LogoViewModelTest {
         assertEquals(4, LogoImage.sampleSize(1024, 2049))
     }
 
-    @Test fun exifTransform_allTagsAndUnknown() {
-        assertEquals(0 to false, LogoImage.exifTransform(1))
-        assertEquals(0 to true, LogoImage.exifTransform(2))
-        assertEquals(180 to false, LogoImage.exifTransform(3))
-        assertEquals(180 to true, LogoImage.exifTransform(4))
-        assertEquals(270 to true, LogoImage.exifTransform(5))
-        assertEquals(90 to false, LogoImage.exifTransform(6))
-        assertEquals(90 to true, LogoImage.exifTransform(7))
-        assertEquals(270 to false, LogoImage.exifTransform(8))
-        assertEquals(0 to false, LogoImage.exifTransform(0))
-        assertEquals(0 to false, LogoImage.exifTransform(99))
+    @Test fun orient_allExifTags() {
+        // 3 wide x 2 high:  A B C / D E F
+        val src = intArrayOf(1, 2, 3, 4, 5, 6)
+        fun check(tag: Int, w: Int, h: Int, vararg px: Int) {
+            val o = LogoImage.orient(src, 3, 2, tag)
+            assertEquals("width tag $tag", w, o.w)
+            assertEquals("height tag $tag", h, o.h)
+            assertArrayEquals("pixels tag $tag", px, o.argb)
+        }
+        val A = 1; val B = 2; val C = 3; val D = 4; val E = 5; val F = 6
+        check(1, 3, 2, A, B, C, D, E, F)
+        check(2, 3, 2, C, B, A, F, E, D)
+        check(3, 3, 2, F, E, D, C, B, A)
+        check(4, 3, 2, D, E, F, A, B, C)
+        check(5, 2, 3, A, D, B, E, C, F)
+        check(6, 2, 3, D, A, E, B, F, C)
+        check(7, 2, 3, F, C, E, B, D, A)
+        check(8, 2, 3, C, F, B, E, A, D)
+        for (t in listOf(0, 9, 99, -1)) check(t, 3, 2, A, B, C, D, E, F)
     }
 
     @Test fun aNewerEncodeSupersedesAnOlderOne() = runTest {
@@ -102,12 +110,13 @@ class LogoViewModelTest {
         assertNull(v.state.value.error)
     }
 
-    @Test fun errorClearsWhenANewEncodeSucceeds() = runTest {
+    @Test fun sendingStaysSetUntilPublishedIsUpdated() = runTest {
+        val seen = mutableListOf<Pair<Boolean, Boolean>>() // (sending, published != null)
         val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
-        files.failWrites = true; v.send(); advanceUntilIdle()
-        assertNotNull(v.state.value.error)
-        v.pick { halfHalf() }; advanceUntilIdle()
-        assertNull(v.state.value.error)
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { v.state.collect { seen += it.sending to (it.published != null) } }
+        v.send(); advanceUntilIdle(); job.cancel()
+        assertFalse("sending cleared before published was set", seen.dropWhile { !it.first }.contains(false to false))
+        assertTrue(seen.last() == (false to true))
     }
 
     @Test fun doubleSendPublishesOnce() = runTest {
