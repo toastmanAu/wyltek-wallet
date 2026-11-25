@@ -37,6 +37,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -98,7 +99,7 @@ private fun rowsFor(schema: FeedbackSchema): List<ListEntry> = buildList {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel) {
+fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel, onTerminalLogo: () -> Unit = {}) {
     val state: FeedbackUiState by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val rows: List<ListEntry> = remember(state.schema) { rowsFor(state.schema) }
@@ -148,7 +149,7 @@ fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel) {
             items(rows.size, key = { rows[it].key }) { i ->
                 when (val row = rows[i]) {
                     is ListEntry.Header -> HeaderBlock(row.schema)
-                    ListEntry.ProfileCard -> ProfileCard(state.profile, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
+                    ListEntry.ProfileCard -> ProfileCard(state.profile, onTerminalLogo, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
                     is ListEntry.SectionTitle -> SectionHeader(row.title, row.intro)
                     is ListEntry.Ask -> QuestionCard(
                         question = row.question,
@@ -204,7 +205,7 @@ private fun HeaderBlock(schema: FeedbackSchema) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ProfileCard(profile: MerchantProfile?, onLongPress: () -> Unit) {
+private fun ProfileCard(profile: MerchantProfile?, onTerminalLogo: () -> Unit, onLongPress: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CardBackground),
         border = BorderStroke(1.dp, CardBorder),
@@ -219,6 +220,7 @@ private fun ProfileCard(profile: MerchantProfile?, onLongPress: () -> Unit) {
                 Text(profile.business_name, style = MaterialTheme.typography.titleMedium)
                 Text(profile.location, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             }
+            TextButton(onClick = onTerminalLogo, modifier = Modifier.fillMaxWidth()) { Text("Terminal logo") }
         }
     }
 }

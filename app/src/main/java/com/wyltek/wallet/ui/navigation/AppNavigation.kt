@@ -31,6 +31,8 @@ import com.wyltek.wallet.feedback.FeedbackClient
 import com.wyltek.wallet.feedback.FeedbackStore
 import com.wyltek.wallet.feedback.FeedbackViewModel
 import com.wyltek.wallet.feedback.OkHttpFeedbackTransport
+import com.wyltek.wallet.logo.LogoViewModel
+import com.wyltek.wallet.WyltekWalletApp
 import com.wyltek.wallet.feedback.SecureKeyValueBlobs
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
 import com.wyltek.wallet.onboarding.WizardEntry
@@ -60,6 +62,7 @@ sealed class Screen(val route: String, val label: String) {
     data object Dao : Screen("dao", "DAO")
     data object Agent : Screen("agent", "Agent")
     data object Feedback : Screen("feedback", "Pilot feedback")
+    data object TerminalLogo : Screen("terminal-logo", "Terminal logo")
     data object Onboarding : Screen("onboarding", "Set up terminal")
     data object AgentApproval : Screen("agent-approval", "Approvals")
     data object Prepaid : Screen("prepaid", "Prepaid")
@@ -234,7 +237,26 @@ fun AppNavigation(
                         }
                     }
                 )
-                FeedbackScreen(onBack = { navController.popBackStack() }, viewModel = feedbackViewModel)
+                FeedbackScreen(
+                    onBack = { navController.popBackStack() },
+                    viewModel = feedbackViewModel,
+                    onTerminalLogo = { navController.navigate(Screen.TerminalLogo.route) }
+                )
+            }
+            composable(Screen.TerminalLogo.route) {
+                val appContext = LocalContext.current.applicationContext
+                val logoViewModel: LogoViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer {
+                            val tokens = FeedbackStore(SecureKeyValueBlobs(appContext))
+                            LogoViewModel(
+                                store = (appContext as WyltekWalletApp).agentGateway.logoStore,
+                                pairingTokenId = { tokens.pairingTokenId() },
+                            )
+                        }
+                    }
+                )
+                TerminalLogoScreen(onBack = { navController.popBackStack() }, viewModel = logoViewModel)
             }
             composable(Screen.Skins.route) {
                 SkinsScreen(onBack = { navController.popBackStack() }, viewModel = viewModel)

@@ -1,0 +1,239 @@
+package com.wyltek.wallet.logo
+
+import com.wyltek.wallet.feedback.KeyValueBlobs
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class VmMemBlobs : KeyValueBlobs {
+    val map = mutableMapOf<String, String>()
+    override fun load(key: String): String? = map[key]
+    override fun store(key: String, value: String) { map[key] = value }
+    override fun delete(key: String) { map.remove(key) }
+}
+
+private class VmFiles(var failWrites: Boolean = false) : LogoFiles {
+    val m = mutableMapOf<String, ByteArray>()
+    override fun read(name: String) = m[name]
+    override fun write(name: String, bytes: ByteArray): Boolean { if (failWrites) return false; m[name] = bytes; return true }
+    override fun delete(name: String) { m.remove(name) }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LogoViewModelTest {
+    private val files = VmFiles()
+    private val store = LogoStore(files, VmMemBlobs())
+    private var token: String? = "tok1"
+
+    private fun TestScope.vm(): LogoViewModel {
+        val d = StandardTestDispatcher(testScheduler)
+        return LogoViewModel(store, { token }, d, TestScope(d))
+    }
+
+    private fun solid(w: Int, h: Int, argb: Int) = IntArray(w * h) { argb }
+
+    /** Left half black, right half white, 120 x 40 for both outputs. */
+    private fun halfHalf(): LogoImage.Scaled {
+        val a = IntArray(120 * 40) { if (it % 120 < 60) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
+        return LogoImage.Scaled(a, 120, 40, a, 120, 40)
+    }
+
+    /** A grey ramp so that moving the threshold changes which dots are black. */
+    private fun ramp(): LogoImage.Scaled {
+        val a = IntArray(100 * 20) { val g = (it % 100) * 255 / 99; (0xFF shl 24) or (g shl 16) or (g shl 8) or g }
+        return LogoImage.Scaled(a, 100, 20, a, 100, 20)
+    }
+
+    private fun uniform(argb: Int) = LogoImage.Scaled(solid(100, 20, argb), 100, 20, solid(100, 20, argb), 100, 20)
+
+    @Test fun sampleSize_bound() {
+        assertEquals(8, LogoImage.sampleSize(6000, 4000))
+        assertEquals(1, LogoImage.sampleSize(1024, 1024))
+        assertEquals(2, LogoImage.sampleSize(1025, 10))
+        assertEquals(1, LogoImage.sampleSize(0, 0))
+        assertEquals(1, LogoImage.sampleSize(-5, 100))
+    }
+
+    @Test fun startsEmptyWithNoLogoPublished() = runTest {
+        val v = vm(); advanceUntilIdle()
+        assertNull(v.state.value.draft)
+        assertNull(v.state.value.published)
+        assertEquals(LogoStatus.NotSent, v.state.value.status)
+        assertFalse(v.state.value.canSend)
+    }
+
+    @Test fun pickBuildsAValidDraft() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        val d = v.state.value.draft
+        assertNotNull(d); assertTrue(LogoBlob.isValid(d!!))
+        assertTrue(v.state.value.canSend)
+        assertNull(v.state.value.error)
+    }
+
+    @Test fun unreadableImageSetsErrorAndKeepsDraft() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        val before = v.state.value.draft
+        v.pick { null }; advanceUntilIdle()
+        assertEquals("That image could not be read.", v.state.value.error)
+        assertArrayEquals(before, v.state.value.draft)
+    }
+
+    @Test fun loaderThrowingIsAnUnreadableImage() = runTest {
+        val v = vm(); v.pick { throw IllegalStateException("boom") }; advanceUntilIdle()
+        assertEquals("That image could not be read.", v.state.value.error)
+    }
+
+    @Test fun sliderReEncodesAndChangesTheId() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        val id1 = LogoBlob.id(v.state.value.draft!!)
+        v.setThreshold(200); advanceUntilIdle()
+        assertEquals(200, v.state.value.threshold)
+        assertNotEquals(id1, LogoBlob.id(v.state.value.draft!!))
+    }
+
+    @Test fun thresholdIsClamped() = runTest {
+        val v = vm(); v.setThreshold(0); assertEquals(32, v.state.value.threshold)
+        v.setThreshold(999); assertEquals(224, v.state.value.threshold)
+    }
+
+    @Test fun invertChangesTheDraft() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        val id1 = LogoBlob.id(v.state.value.draft!!)
+        v.setInvert(true); advanceUntilIdle()
+        assertTrue(v.state.value.invert)
+        assertNotEquals(id1, LogoBlob.id(v.state.value.draft!!))
+    }
+
+    @Test fun nothingPrints_allWhite() = runTest {
+        val v = vm(); v.pick { uniform(0xFFFFFFFF.toInt()) }; advanceUntilIdle()
+        assertTrue(v.state.value.nothingPrints)
+    }
+
+    @Test fun nothingPrints_allBlack() = runTest {
+        val v = vm(); v.pick { uniform(0xFF000000.toInt()) }; advanceUntilIdle()
+        assertTrue(v.state.value.nothingPrints)
+    }
+
+    @Test fun nothingPrints_halfAndHalfIsFine() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        assertFalse(v.state.value.nothingPrints)
+    }
+
+    @Test fun nothingPrints_measuredOnTheLogoAreaNotTheWholeStrip() = runTest {
+        // 100 x 20 solid black is only ~5% of the 384 x 20 strip but 100% of the logo's own area.
+        val v = vm(); v.pick { uniform(0xFF000000.toInt()) }; advanceUntilIdle()
+        assertTrue(LogoBlob.blackDots(v.state.value.draft!!.copyOfRange(16 + 34560, v.state.value.draft!!.size)) < 384 * 20 * 95 / 100)
+        assertTrue(v.state.value.nothingPrints)
+    }
+
+    @Test fun nothingPrints_justUnderOnePercentIsStillWarned_andOnePercentIsNot() = runTest {
+        // 100 x 20 = 2000 dots: 19 black (0.95%) warns, 20 black (1.0%) does not.
+        fun withBlack(n: Int): LogoImage.Scaled {
+            val a = IntArray(2000) { if (it < n) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
+            return LogoImage.Scaled(a, 100, 20, a, 100, 20)
+        }
+        val v1 = vm(); v1.pick { withBlack(19) }; advanceUntilIdle(); assertTrue(v1.state.value.nothingPrints)
+        val v2 = vm(); v2.pick { withBlack(20) }; advanceUntilIdle(); assertFalse(v2.state.value.nothingPrints)
+        // 95% = 1900: 1900 black is fine, 1901 warns.
+        val v3 = vm(); v3.pick { withBlack(1900) }; advanceUntilIdle(); assertFalse(v3.state.value.nothingPrints)
+        val v4 = vm(); v4.pick { withBlack(1901) }; advanceUntilIdle(); assertTrue(v4.state.value.nothingPrints)
+    }
+
+    @Test fun sendPublishesExactlyThePreviewedBlobAndShowsWaiting() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        val shown = v.state.value.draft!!
+        v.send(); advanceUntilIdle()
+        assertArrayEquals(shown, store.publishedBlob())
+        assertEquals(LogoStatus.Waiting, v.state.value.status)
+        assertArrayEquals(shown, v.state.value.published)
+        assertNull(v.state.value.error)
+    }
+
+    @Test fun sendIsOffWithNoDraft() = runTest {
+        val v = vm(); advanceUntilIdle()
+        v.send(); advanceUntilIdle()
+        assertEquals("none", store.announced())
+    }
+
+    @Test fun sendIsDisabledWhenDraftEqualsPublished() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        v.send(); advanceUntilIdle()
+        assertFalse(v.state.value.canSend)
+        v.setThreshold(40); advanceUntilIdle()
+        // threshold 40 vs 128 gives the same dots for pure black/white: same blob, still disabled
+        assertFalse(v.state.value.canSend)
+        v.setInvert(true); advanceUntilIdle()
+        assertTrue(v.state.value.canSend)
+    }
+
+    @Test fun failedPublishSetsErrorAndKeepsStatus() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        files.failWrites = true
+        v.send(); advanceUntilIdle()
+        assertNotNull(v.state.value.error)
+        assertEquals(LogoStatus.NotSent, v.state.value.status)
+        assertNull(v.state.value.published)
+        assertEquals("none", store.announced())
+    }
+
+    @Test fun removeCallsPublishNone() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
+        v.send(); advanceUntilIdle()
+        v.remove(); advanceUntilIdle()
+        assertEquals("none", store.announced())
+        assertNull(v.state.value.published)
+        assertEquals(LogoStatus.Waiting, v.state.value.status)
+    }
+
+    @Test fun opensWithThePublishedLogo() = runTest {
+        val a = vm(); a.pick { halfHalf() }; advanceUntilIdle(); a.send(); advanceUntilIdle()
+        val b = vm(); advanceUntilIdle()
+        assertNotNull(b.state.value.published)
+        assertNull(b.state.value.draft)
+        assertFalse(b.state.value.canSend)
+        assertEquals(LogoStatus.Waiting, b.state.value.status)
+    }
+
+    @Test fun refreshStatusPicksUpTheTerminalReport() = runTest {
+        val v = vm(); v.pick { halfHalf() }; advanceUntilIdle(); v.send(); advanceUntilIdle()
+        store.terminalReported(store.announced(), "tok1", 1_000L)
+        v.refreshStatus(); advanceUntilIdle()
+        assertEquals(LogoStatus.OnTerminal(1_000L), v.state.value.status)
+    }
+
+    @Test fun statusText() {
+        val utc = java.time.ZoneOffset.UTC
+        assertEquals("Not sent", logoStatusText(LogoStatus.NotSent, utc))
+        assertEquals("Waiting for terminal…", logoStatusText(LogoStatus.Waiting, utc))
+        assertEquals("On the terminal since 14:02", logoStatusText(LogoStatus.OnTerminal(14 * 3600L + 2 * 60), utc))
+    }
+
+    @Test fun previewRoundTripsScreenAndPrint() {
+        val sw = 4; val sh = 2
+        val src = IntArray(sw * sh) { if (it == 0) 0xFFF80000.toInt() else 0xFF000000.toInt() }
+        val screen = LogoBlob.screenPixels(src, sw, sh)
+        val printSrc = IntArray(8 * 8) { if (it % 8 == 0) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
+        val blob = LogoBlob.assemble(screen, LogoBlob.printRows(printSrc, 8, 8, 128, false))
+        val s = LogoPreview.screenArgb(blob)
+        val ox = (240 - sw) / 2; val oy = (72 - sh) / 2
+        assertEquals(0xFFFF0000.toInt(), s[oy * 240 + ox]) // 5-bit red 31 expands back to 255
+        assertEquals(0xFF000000.toInt(), s[0])
+        val p = LogoPreview.printArgb(blob)
+        assertEquals(8, LogoPreview.printHeight(blob))
+        assertEquals(384 * 8, p.size)
+        val px = (384 - 8) / 2
+        assertEquals(0xFF000000.toInt(), p[px])
+        assertEquals(0xFFFFFFFF.toInt(), p[px + 1])
+        assertEquals(0xFFFFFFFF.toInt(), p[0])
+    }
+}

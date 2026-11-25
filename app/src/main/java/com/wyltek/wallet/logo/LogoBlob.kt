@@ -121,3 +121,40 @@ object LogoBlob {
         b[off + 1] = (v shr 8).toByte()
     }
 }
+
+/** Turns a finished blob back into ARGB pixels, for previews: what the terminal will show and print. */
+object LogoPreview {
+    /** The 240 x 72 screen region of a valid blob as opaque ARGB. */
+    fun screenArgb(blob: ByteArray): IntArray {
+        require(LogoBlob.isValid(blob)) { "not a logo blob" }
+        val out = IntArray(LogoBlob.SCREEN_W * LogoBlob.SCREEN_H)
+        for (i in out.indices) {
+            val v = (blob[16 + i * 2].toInt() and 0xFF) or ((blob[17 + i * 2].toInt() and 0xFF) shl 8)
+            val r5 = v shr 11
+            val g6 = (v shr 5) and 0x3F
+            val b5 = v and 0x1F
+            val r = (r5 shl 3) or (r5 shr 2)
+            val g = (g6 shl 2) or (g6 shr 4)
+            val b = (b5 shl 3) or (b5 shr 2)
+            out[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return out
+    }
+
+    fun printHeight(blob: ByteArray): Int = ((blob[13].toInt() and 0xFF) shl 8) or (blob[12].toInt() and 0xFF)
+
+    /** The print rows as 384 x printHeight ARGB: black dots on white paper. */
+    fun printArgb(blob: ByteArray): IntArray {
+        require(LogoBlob.isValid(blob)) { "not a logo blob" }
+        val rowBytes = LogoBlob.PRINT_W / 8
+        val base = 16 + LogoBlob.SCREEN_W * LogoBlob.SCREEN_H * 2
+        val out = IntArray(LogoBlob.PRINT_W * printHeight(blob))
+        for (i in out.indices) {
+            val y = i / LogoBlob.PRINT_W
+            val x = i % LogoBlob.PRINT_W
+            val bit = (blob[base + y * rowBytes + x / 8].toInt() shr (7 - x % 8)) and 1
+            out[i] = if (bit == 1) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+        }
+        return out
+    }
+}
