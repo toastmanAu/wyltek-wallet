@@ -99,7 +99,7 @@ private fun rowsFor(schema: FeedbackSchema): List<ListEntry> = buildList {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel, onTerminalLogo: () -> Unit = {}) {
+fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel, onTerminalLogo: () -> Unit = {}, onTerminalPin: () -> Unit = {}, terminalPinMissing: Boolean = false) {
     val state: FeedbackUiState by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val rows: List<ListEntry> = remember(state.schema) { rowsFor(state.schema) }
@@ -152,6 +152,9 @@ fun FeedbackScreen(onBack: () -> Unit, viewModel: FeedbackViewModel, onTerminalL
                     ListEntry.ProfileCard -> Column {
                         ProfileCard(state.profile, onLongPress = { if (FeedbackDebugHooks.ENABLED) showDebug = true })
                         TextButton(onClick = onTerminalLogo, modifier = Modifier.fillMaxWidth()) { Text("Terminal logo") }
+                        TextButton(onClick = onTerminalPin, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (terminalPinMissing) "Terminal PIN  ·  Set a PIN" else "Terminal PIN")
+                        }
                     }
                     is ListEntry.SectionTitle -> SectionHeader(row.title, row.intro)
                     is ListEntry.Ask -> QuestionCard(

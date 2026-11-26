@@ -32,6 +32,10 @@ import com.wyltek.wallet.feedback.FeedbackStore
 import com.wyltek.wallet.feedback.FeedbackViewModel
 import com.wyltek.wallet.feedback.OkHttpFeedbackTransport
 import com.wyltek.wallet.logo.LogoViewModel
+import com.wyltek.wallet.ownerpin.OwnerPinViewModel
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.wyltek.wallet.WyltekWalletApp
 import com.wyltek.wallet.feedback.SecureKeyValueBlobs
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
@@ -63,6 +67,7 @@ sealed class Screen(val route: String, val label: String) {
     data object Agent : Screen("agent", "Agent")
     data object Feedback : Screen("feedback", "Pilot feedback")
     data object TerminalLogo : Screen("terminal-logo", "Terminal logo")
+    data object TerminalPin : Screen("terminal-pin", "Terminal PIN")
     data object Onboarding : Screen("onboarding", "Set up terminal")
     data object AgentApproval : Screen("agent-approval", "Approvals")
     data object Prepaid : Screen("prepaid", "Prepaid")
@@ -226,6 +231,12 @@ fun AppNavigation(
             }
             composable(Screen.Feedback.route) {
                 val appContext = LocalContext.current.applicationContext
+                // Read off the main thread (the first use builds the encrypted store); unknown counts as "set".
+                val terminalPinMissing by produceState(false) {
+                    value = withContext(Dispatchers.IO) {
+                        try { !(appContext as WyltekWalletApp).ownerPinStore.hasPin() } catch (_: Exception) { false }
+                    }
+                }
                 val feedbackViewModel: FeedbackViewModel = viewModel(
                     factory = viewModelFactory {
                         initializer {
@@ -240,7 +251,9 @@ fun AppNavigation(
                 FeedbackScreen(
                     onBack = { navController.popBackStack() },
                     viewModel = feedbackViewModel,
-                    onTerminalLogo = { navController.navigate(Screen.TerminalLogo.route) }
+                    onTerminalLogo = { navController.navigate(Screen.TerminalLogo.route) },
+                    onTerminalPin = { navController.navigate(Screen.TerminalPin.route) },
+                    terminalPinMissing = terminalPinMissing
                 )
             }
             composable(Screen.TerminalLogo.route) {
@@ -257,6 +270,21 @@ fun AppNavigation(
                     }
                 )
                 TerminalLogoScreen(onBack = { navController.popBackStack() }, viewModel = logoViewModel)
+            }
+            composable(Screen.TerminalPin.route) {
+                val appContext = LocalContext.current.applicationContext
+                val pinViewModel: OwnerPinViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer {
+                            val tokens = FeedbackStore(SecureKeyValueBlobs(appContext))
+                            OwnerPinViewModel(
+                                store = (appContext as WyltekWalletApp).ownerPinStore,
+                                pairingTokenId = { tokens.pairingTokenId() },
+                            )
+                        }
+                    }
+                )
+                TerminalPinScreen(onBack = { navController.popBackStack() }, viewModel = pinViewModel)
             }
             composable(Screen.Skins.route) {
                 SkinsScreen(onBack = { navController.popBackStack() }, viewModel = viewModel)
