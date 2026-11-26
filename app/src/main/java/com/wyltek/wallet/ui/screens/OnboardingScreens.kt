@@ -51,6 +51,8 @@ import com.wyltek.wallet.onboarding.OnboardingUiState
 import com.wyltek.wallet.onboarding.OnboardingViewModel
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
 import com.wyltek.wallet.onboarding.WizardEntry
+import com.wyltek.wallet.onboarding.ownerPinProblem
+import com.wyltek.wallet.WyltekWalletApp
 import com.wyltek.wallet.onboarding.WizardStep
 import com.wyltek.wallet.onboarding.WifiChoice
 import com.wyltek.wallet.onboarding.WifiScanner
@@ -84,6 +86,7 @@ fun OnboardingScreen(
                     store = FeedbackStore(SecureKeyValueBlobs(app)),
                     ports = AppOnboardingPorts(app, walletViewModel::readMainnetTip),
                     flags = SharedPrefsWizardFlags(app),
+                    ownerPin = (app as WyltekWalletApp).ownerPinStore,
                     log = { Log.w("Onboarding", it) },
                 )
             }
@@ -161,6 +164,7 @@ fun OnboardingScreen(
         }
         WizardStep.DETAILS -> DetailsStep(s, onEdit = vm::editDetails, onSave = vm::saveDetails, onClose = exit)
         WizardStep.WIFI -> WifiStep(s, onEdit = vm::editWifi, onContinue = vm::submitWifi, onBack = back)
+        WizardStep.OWNER_PIN -> OwnerPinStep(s, onKeep = vm::keepOwnerPin, onSubmit = vm::submitOwnerPin, onBack = back)
         WizardStep.PAIR -> PairStep(s, vm = vm, onBack = back)
         WizardStep.DONE -> DoneStep(s, onFinish = exit)
     }
@@ -405,9 +409,77 @@ private fun WifiStep(s: OnboardingUiState, onEdit: (String, String) -> Unit, onC
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)
         ) {
-            Text("Show pairing code", color = DarkBackground)
+            Text("Continue", color = DarkBackground)
         }
     }
+}
+
+/**
+ * The terminal PIN. The typed digits live only in this composable's memory (plain remember: never saved with the
+ * instance state, never in the view model's state), are hidden, and are cleared as soon as they are handed over.
+ */
+@Composable
+private fun OwnerPinStep(s: OnboardingUiState, onKeep: () -> Unit, onSubmit: (String, String) -> Unit, onBack: () -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    var repeat by remember { mutableStateOf("") }
+    StepScaffold(title = "Choose a terminal PIN", onBack = onBack) {
+        if (s.ownerPinExists && !choosing) {
+            Text("This Vault already has a terminal PIN", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(
+                "The terminal asks for it before its settings open. Keep it, or choose a new one.",
+                style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+            )
+            Button(onClick = onKeep, enabled = !s.busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)) {
+                Text("Keep it", color = DarkBackground)
+            }
+            OutlinedButton(onClick = { choosing = true }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Choose a new one", color = TextPrimary)
+            }
+        } else {
+            Text(
+                "The terminal asks for this 6-digit PIN before its settings open. Sales never need it.",
+                style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+            )
+            val problem = ownerPinProblem(pin, repeat)
+            // Say what is wrong with a field only once something has been typed into it.
+            val pinError = if (pin.isNotEmpty()) ownerPinProblem(pin, pin) else null
+            val repeatError = if (repeat.isNotEmpty() && pinError == null) problem else null
+            OwnerPinField("PIN", pin, pinError) { pin = it.filter(Char::isDigit).take(6) }
+            OwnerPinField("Repeat the PIN", repeat, repeatError) { repeat = it.filter(Char::isDigit).take(6) }
+            s.ownerPinError?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodySmall) }
+            Button(
+                onClick = {
+                    val a = pin
+                    val b = repeat
+                    pin = ""
+                    repeat = ""
+                    onSubmit(a, b)
+                },
+                enabled = problem == null && !s.busy,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)
+            ) {
+                Text("Continue", color = DarkBackground)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OwnerPinField(label: String, value: String, error: String?, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { { Text(it, color = ErrorRed) } },
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+        modifier = Modifier.fillMaxWidth(),
+        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = NeonCyan, unfocusedBorderColor = CardBorder)
+    )
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

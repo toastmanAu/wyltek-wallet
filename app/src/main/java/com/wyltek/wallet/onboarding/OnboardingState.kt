@@ -3,7 +3,7 @@ package com.wyltek.wallet.onboarding
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.profileValid
 
-enum class WizardStep { WELCOME, CREATE_WALLET, VERIFY_PHRASE, DETAILS, WIFI, PAIR, DONE }
+enum class WizardStep { WELCOME, CREATE_WALLET, VERIFY_PHRASE, DETAILS, WIFI, OWNER_PIN, PAIR, DONE }
 
 /** [hasOtherAccounts] only selects the screen's explanation; it never changes the resolved step. */
 data class WizardInputs(
@@ -12,6 +12,8 @@ data class WizardInputs(
     val pendingMnemonic: Boolean,
     val profile: MerchantProfile?,
     val paired: Boolean,
+    /** The Vault holds a whole terminal PIN. A paired shop without one returns to the PIN step. */
+    val hasOwnerPin: Boolean = true,
 )
 
 /** Wi-Fi is never persisted, so a resumed wizard asks for it again (not paired -> WIFI). */
@@ -20,6 +22,7 @@ fun resumeStep(i: WizardInputs): WizardStep = when {
     !i.hasEligibleAccount -> WizardStep.CREATE_WALLET
     i.profile == null || !profileValid(i.profile) -> WizardStep.DETAILS
     !i.paired -> WizardStep.WIFI
+    !i.hasOwnerPin -> WizardStep.OWNER_PIN
     else -> WizardStep.DONE
 }
 

@@ -104,4 +104,10 @@ class OnboardingStateTest {
         assertEquals(true, shouldAutoStart(1, true, setupInProgress = true, hasTerminalLink = false))
         assertEquals(false, shouldAutoStart(1, false, setupInProgress = false, hasTerminalLink = false))
     }
+
+    @Test fun pairedWithoutAPinGoesToThePinStep() =
+        assertEquals(WizardStep.OWNER_PIN, resumeStep(WizardInputs(true, false, false, valid, paired = true, hasOwnerPin = false)))
+
+    @Test fun notPairedStillAsksForWifiFirst() =
+        assertEquals(WizardStep.WIFI, resumeStep(WizardInputs(true, false, false, valid, paired = false, hasOwnerPin = false)))
 }

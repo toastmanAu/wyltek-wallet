@@ -15,6 +15,7 @@ import com.wyltek.wallet.feedback.KeyValueBlobs
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
 import com.wyltek.wallet.feedback.WizardTokenRef
+import com.wyltek.wallet.ownerpin.OwnerPinStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -106,13 +107,15 @@ class OnboardingViewModelTest {
     private val store = FeedbackStore(blobs)
     private val ports = FakePorts()
     private val flags = FakeFlags()
+    private val opinBlobs = MemBlobs()
+    private val ownerPin = OwnerPinStore(opinBlobs) { n -> ByteArray(n) { it.toByte() } }
     private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", ADDR)
     private var clockSeconds = 1_795_000_000L
 
     // A sibling scope on the test scheduler: advanceUntilIdle skips backgroundScope work, so it is not used here.
     private fun TestScope.vm(): OnboardingViewModel {
         val d = StandardTestDispatcher(testScheduler)
-        return OnboardingViewModel(store, ports, flags, scope = TestScope(d), io = d, nowUnixSeconds = { clockSeconds })
+        return OnboardingViewModel(store, ports, flags, ownerPin, scope = TestScope(d), io = d, nowUnixSeconds = { clockSeconds })
     }
 
     /** A pre-existing eligible wallet with saved details, driven to the Wi-Fi step from Settings. */
@@ -143,6 +146,10 @@ class OnboardingViewModelTest {
     private fun TestScope.pair(v: OnboardingViewModel, pass: String = SECRET_PASS) {
         v.editWifi("Shop WiFi", pass)
         v.submitWifi()
+        if (v.state.value.step == WizardStep.OWNER_PIN) {
+            if (!ownerPin.hasPin()) assertTrue(ownerPin.setPin("482915"))
+            v.keepOwnerPin()
+        }
         advanceUntilIdle()
     }
 
@@ -324,6 +331,9 @@ class OnboardingViewModelTest {
         v.editWifi("Shop WiFi", SECRET_PASS)
         v.submitWifi()
         v.submitWifi()
+        ownerPin.setPin("482915")
+        v.keepOwnerPin()
+        v.keepOwnerPin()
         advanceUntilIdle()
         assertEquals(1, ports.minted.size)
     }
@@ -510,6 +520,7 @@ class OnboardingViewModelTest {
     }
 
     @Test fun completedSetupFromSettingsOpensAtWifi() = runTest {
+        ownerPin.setPin("482915")
         store.saveProfile(profile)
         store.saveLink(TerminalLink("Counter", "fb", "1.0"))
         val v = vm()
@@ -629,6 +640,7 @@ class OnboardingViewModelTest {
     }
 
     @Test fun savedProfileAccountWinsOverAPersonalActiveAccountListedFirst() = runTest {
+        ownerPin.setPin("482915")
         store.saveProfile(profile)
         store.saveLink(TerminalLink("Counter", "fb", "1.0"))
         val v = vm()
@@ -698,7 +710,7 @@ class OnboardingViewModelTest {
     @Test fun mintRunsOnTheInjectedWorkerDispatcher() = runTest {
         val worker = StandardTestDispatcher(testScheduler, name = "wizard-io")
         store.saveProfile(profile)
-        val v = OnboardingViewModel(store, ports, flags, scope = TestScope(StandardTestDispatcher(testScheduler)), io = worker)
+        val v = OnboardingViewModel(store, ports, flags, ownerPin, scope = TestScope(StandardTestDispatcher(testScheduler)), io = worker)
         v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         pair(v)
         assertNotNull(v.state.value.qr)
@@ -868,10 +880,141 @@ class OnboardingViewModelTest {
         v.back()
         v.editWifi("Shop WiFi", SECRET_PASS)
         v.submitWifi() // the first mint is still waiting on the gate
+        v.keepOwnerPin()
         advanceUntilIdle()
         gate.complete(Unit)
         advanceUntilIdle()
         assertEquals(1, ports.minted.size)
         assertNotNull(v.state.value.qr)
+    }
+
+    // ── Owner PIN step ───────────────────────────────────────────────────────
+
+    private fun TestScope.atOwnerPin(): OnboardingViewModel {
+        val v = atWifiWithExistingWallet()
+        v.editWifi("Shop WiFi", SECRET_PASS)
+        v.submitWifi()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        return v
+    }
+
+    @Test fun wifiLeadsToThePinStepNotStraightToTheCode() = runTest {
+        val v = atOwnerPin()
+        advanceUntilIdle()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertNull(v.state.value.qr)
+        assertTrue(ports.minted.isEmpty())
+    }
+
+    @Test fun cannotAdvanceWithoutAPin() = runTest {
+        val v = atOwnerPin()
+        v.keepOwnerPin() // there is nothing to keep
+        advanceUntilIdle()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertNull(v.state.value.qr)
+        assertTrue(ports.minted.isEmpty())
+        assertFalse(ownerPin.hasPin())
+    }
+
+    @Test fun pinsThatDoNotMatchStay() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("482915", "482916")
+        advanceUntilIdle()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertEquals("The two PINs do not match", v.state.value.ownerPinError)
+        assertFalse(ownerPin.hasPin())
+        assertTrue(ports.minted.isEmpty())
+    }
+
+    @Test fun aWeakPinStays() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("111111", "111111")
+        advanceUntilIdle()
+        assertEquals("Choose a PIN that is harder to guess", v.state.value.ownerPinError)
+        assertFalse(ownerPin.hasPin())
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+    }
+
+    @Test fun aShortPinStays() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("4829", "4829")
+        advanceUntilIdle()
+        assertEquals("Use 6 digits", v.state.value.ownerPinError)
+        assertFalse(ownerPin.hasPin())
+    }
+
+    @Test fun formProblemWording() {
+        assertEquals("Use 6 digits", ownerPinProblem("12a456", "12a456"))
+        assertEquals("Choose a PIN that is harder to guess", ownerPinProblem("123456", "123456"))
+        assertEquals("The two PINs do not match", ownerPinProblem("482915", ""))
+        assertNull(ownerPinProblem("482915", "482915"))
+    }
+
+    @Test fun aGoodPinIsSavedBeforeTheCodeExists() = runTest {
+        val v = atOwnerPin()
+        var heldWhenMinting: Boolean? = null
+        ports.duringMint = { heldWhenMinting = ownerPin.hasPin() }
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(true, heldWhenMinting)
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+        assertNotNull(v.state.value.qr)
+    }
+
+    @Test fun theTypedDigitsAreNotKeptInTheWizardState() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertFalse(v.state.value.toString().contains("482915"))
+    }
+
+    @Test fun anExistingPinCanBeKept() = runTest {
+        ownerPin.setPin("482915")
+        val before = ownerPin.announced()
+        val v = atOwnerPin()
+        assertTrue(v.state.value.ownerPinExists)
+        v.keepOwnerPin()
+        advanceUntilIdle()
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+        assertEquals(before, ownerPin.announced())
+    }
+
+    @Test fun aStoreFailureStaysOnTheStepWithAnError() = runTest {
+        val v = atOwnerPin()
+        opinBlobs.failStoreOf = "opin_state"
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertEquals("The PIN could not be saved on this phone. Try again.", v.state.value.ownerPinError)
+        assertFalse(v.state.value.busy)
+        assertNull(v.state.value.qr)
+        assertTrue(ports.minted.isEmpty())
+    }
+
+    @Test fun theCodeIsRefusedWhenThePinIsGone() = runTest {
+        val v = atOwnerPin()
+        ownerPin.setPin("482915")
+        v.keepOwnerPin()
+        opinBlobs.map.remove("opin_state") // lost between the step and the code
+        advanceUntilIdle()
+        // keepOwnerPin saw the PIN, preparePair then sees it gone and returns to the PIN step
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertNull(v.state.value.qr)
+        assertTrue(ports.minted.isEmpty())
+    }
+
+    @Test fun backFromThePinStepGoesToWifi() = runTest {
+        val v = atOwnerPin()
+        assertTrue(v.back())
+        assertEquals(WizardStep.WIFI, v.state.value.step)
+    }
+
+    @Test fun aResumedWizardWithoutAPinReturnsToThePinStep() = runTest {
+        store.saveProfile(profile)
+        store.saveLink(TerminalLink("T", "tok", "1.0"))
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
     }
 }

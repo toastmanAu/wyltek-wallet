@@ -23,6 +23,9 @@ import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
 import com.wyltek.wallet.feedback.WizardTokenRef
 import com.wyltek.wallet.feedback.profileValid
+import com.wyltek.wallet.ownerpin.OwnerPinStore
+import com.wyltek.wallet.ownerpin.PinRule
+import com.wyltek.wallet.ownerpin.checkOwnerPin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +74,18 @@ interface WizardFlags {
 
 enum class WizardEntry { AUTO, SETTINGS }
 
+const val OPIN_NOT_SIX_DIGITS: String = "Use 6 digits"
+const val OPIN_TOO_SIMPLE: String = "Choose a PIN that is harder to guess"
+const val OPIN_MISMATCH: String = "The two PINs do not match"
+const val OPIN_SAVE_FAILED: String = "The PIN could not be saved on this phone. Try again."
+
+/** Why [pin] and [repeat] cannot be accepted yet, in words; null when the pair is valid. */
+fun ownerPinProblem(pin: String, repeat: String): String? = when (checkOwnerPin(pin)) {
+    PinRule.NotSixDigits -> OPIN_NOT_SIX_DIGITS
+    PinRule.TooSimple -> OPIN_TOO_SIMPLE
+    PinRule.Ok -> if (pin != repeat) OPIN_MISMATCH else null
+}
+
 const val FIELD_NAME: String = "name"
 const val FIELD_BUSINESS_NAME: String = "business_name"
 const val FIELD_LOCATION: String = "location"
@@ -95,6 +110,9 @@ data class OnboardingUiState(
     val detailsErrors: Map<String, String> = emptyMap(),
     val wifi: WifiCreds = WifiCreds("", ""),
     val wifiError: String? = null,
+    /** The Vault already holds a terminal PIN (the digits themselves are never in this state). */
+    val ownerPinExists: Boolean = false,
+    val ownerPinError: String? = null,
     val qr: PairingQr? = null,
     /** False when the combined code is too long for the terminal's scanner ([combinedCodeOffered]): split mode only. */
     val combinedOffered: Boolean = true,
@@ -220,6 +238,7 @@ class OnboardingViewModel(
     private val store: FeedbackStore,
     private val ports: OnboardingPorts,
     private val flags: WizardFlags,
+    private val ownerPin: OwnerPinStore,
     scope: CoroutineScope? = null,
     /** Where minting and the encrypted store run, off the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -282,6 +301,7 @@ class OnboardingViewModel(
                 // Details saved for another wallet would send the terminal the wrong receiving address.
                 profile = saved?.takeIf { it.ckb_address == address },
                 paired = store.link() != null,
+                hasOwnerPin = ownerPinHeld(),
             )
         )
         // A finished setup reopens at Wi-Fi, so details and Wi-Fi can be changed and a fresh code produced.
@@ -293,6 +313,7 @@ class OnboardingViewModel(
         _state.value = OnboardingUiState(
             started = true,
             step = if (entry == WizardEntry.AUTO) WizardStep.WELCOME else resumeTarget,
+            ownerPinExists = ownerPinHeld(),
             entry = entry,
             accountNote = note,
             address = address,
@@ -416,7 +437,49 @@ class OnboardingViewModel(
             _state.update { it.copy(wifiError = problem) }
             return
         }
-        enterPair()
+        enterOwnerPin()
+    }
+
+    /** A store that cannot be read counts as no PIN: the wizard then asks for one instead of showing a code. */
+    private fun ownerPinHeld(): Boolean = try { ownerPin.hasPin() } catch (e: Exception) { false }
+
+    private fun enterOwnerPin() {
+        _state.update { it.copy(step = WizardStep.OWNER_PIN, ownerPinExists = ownerPinHeld(), ownerPinError = null, error = null) }
+    }
+
+    /** "Keep it": the Vault's existing PIN stays and the wizard goes on to the set-up code. */
+    fun keepOwnerPin() {
+        if (_state.value.step != WizardStep.OWNER_PIN) return
+        enterPair() // the Pair step itself refuses, and returns here, when there is no PIN
+    }
+
+    /**
+     * Saves [pin] (the Vault's own check, then the store) and only then moves on to the set-up code. The digits are
+     * used for this call only: they are never put in [state], and a failure leaves the wizard on this step.
+     */
+    fun submitOwnerPin(pin: String, repeat: String) {
+        if (_state.value.step != WizardStep.OWNER_PIN || _state.value.busy) return
+        ownerPinProblem(pin, repeat)?.let { problem ->
+            _state.update { it.copy(ownerPinError = problem) }
+            return
+        }
+        _state.update { it.copy(busy = true, ownerPinError = null) }
+        runScope.launch {
+            val saved = try {
+                withContext(io) { ownerPin.setPin(pin) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("owner pin not saved: ${e.javaClass.simpleName}")
+                false
+            }
+            if (!saved) {
+                _state.update { it.copy(busy = false, ownerPinError = OPIN_SAVE_FAILED) }
+                return@launch
+            }
+            _state.update { it.copy(busy = false, ownerPinExists = true) }
+            enterPair()
+        }
     }
 
     /** Try the Pair step again after an error. */
@@ -446,6 +509,7 @@ class OnboardingViewModel(
                 true
             }
             WizardStep.WIFI -> { setStep(s.step, WizardStep.DETAILS); true }
+            WizardStep.OWNER_PIN -> { setStep(s.step, WizardStep.WIFI); true }
             WizardStep.PAIR -> {
                 pairJob?.cancel()
                 helloJob?.cancel()
@@ -512,6 +576,11 @@ class OnboardingViewModel(
         val profile = withContext(io) { store.profile() }
         if (profile == null || !profileValid(profile) || profile.ckb_address != address) {
             _state.update { it.copy(step = WizardStep.DETAILS, busy = false, error = "Check your shop details, then continue.") }
+            return
+        }
+        // No set-up code without a terminal PIN, whichever way this step was reached.
+        if (!ownerPinHeld()) {
+            _state.update { it.copy(step = WizardStep.OWNER_PIN, busy = false, ownerPinExists = false, ownerPinError = null) }
             return
         }
         val wifi = _state.value.wifi
