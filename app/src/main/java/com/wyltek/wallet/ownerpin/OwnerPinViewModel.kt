@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 
 const val OPIN_SCREEN_SAVE_FAILED = "Could not save the PIN. Try again."
 const val OPIN_SCREEN_READ_FAILED = "Could not read the PIN. Try again."
+const val OPIN_NEEDS_UNLOCK = "Confirm it is you first."
 
 enum class UnlockPurpose { Show, Change }
 
@@ -44,7 +45,10 @@ class OwnerPinViewModel(
 ) : ViewModel() {
     private val runScope: CoroutineScope by lazy { scope ?: viewModelScope }
 
-    @Volatile private var left = false
+    /** Set only by a successful unlock for Change; dropped on cancel, on stop and after a save. */
+    @Volatile private var grant = false
+    /** Bumped by [hide], so a Show read that was already running cannot put the PIN back on screen. */
+    @Volatile private var showGen = 0
 
     private val _state = MutableStateFlow(OwnerPinUiState())
     val state: StateFlow<OwnerPinUiState> = _state.asStateFlow()
@@ -52,7 +56,7 @@ class OwnerPinViewModel(
     init {
         runScope.launch {
             try {
-                val (has, status) = withContext(worker) { store.hasPin() to store.status(pairingTokenId()) }
+                val (has, status) = withContext(worker) { readPresence() }
                 _state.update { it.copy(hasPin = has, status = status) }
             } catch (e: CancellationException) {
                 throw e
@@ -62,6 +66,10 @@ class OwnerPinViewModel(
             }
         }
     }
+
+    /** hasPin false only when nothing at all is stored: a damaged value counts as a PIN that needs an unlock. */
+    private fun readPresence(): Pair<Boolean, OwnerPinStatus> =
+        (store.presence() != PinPresence.Absent) to store.status(pairingTokenId())
 
     /** The unlock prompt finished with [decision]; nothing is shown or opened unless it allows it. */
     fun unlocked(purpose: UnlockPurpose, decision: PinReveal) {
@@ -74,28 +82,44 @@ class OwnerPinViewModel(
 
     private fun proceed(purpose: UnlockPurpose, warning: Boolean) {
         when (purpose) {
-            UnlockPurpose.Change -> _state.update { it.copy(editing = true, revealed = null, noLockWarning = false, error = null, saved = false) }
-            UnlockPurpose.Show -> runScope.launch {
+            UnlockPurpose.Change -> {
+                grant = true
+                showGen++
+                _state.update { it.copy(editing = true, revealed = null, noLockWarning = false, error = null, saved = false) }
+            }
+            UnlockPurpose.Show -> {
+                val gen = showGen // taken now: a hide() before the read starts must win too
+                runScope.launch {
                 try {
                     val pin = withContext(worker) { store.pin() }
-                    _state.update { it.copy(revealed = pin, noLockWarning = pin != null && warning, error = null) }
+                    _state.update { if (gen != showGen) it else it.copy(revealed = pin, noLockWarning = pin != null && warning, error = null) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     logOwnerPinFailure("show", e)
                     _state.update { it.copy(error = OPIN_SCREEN_READ_FAILED) }
                 }
+                }
             }
         }
     }
 
     /** The screen left the foreground (or the user tapped Hide). */
-    fun hide() = _state.update { it.copy(revealed = null, noLockWarning = false) }
+    fun hide() {
+        showGen++
+        _state.update { it.copy(revealed = null, noLockWarning = false) }
+    }
 
-    fun cancelEdit() = _state.update { it.copy(editing = false, error = null) }
+    fun cancelEdit() {
+        grant = false
+        _state.update { it.copy(editing = false, error = null) }
+    }
 
-    /** The screen is gone: a save still finishes on the store, but nothing is signalled afterwards. */
-    fun leave() { left = true }
+    /** The screen left the foreground: hide the PIN and close any change editor (the first-PIN editor stays). */
+    fun stopped() {
+        hide()
+        cancelEdit()
+    }
 
     /** Saves [pin] with the wizard's rules; the digits are used for this call only and are never put in the state. */
     fun save(pin: String, repeat: String) {
@@ -104,15 +128,34 @@ class OwnerPinViewModel(
             _state.update { it.copy(error = problem) }
             return
         }
+        // An existing (or damaged) PIN is only replaced after an unlock; the first PIN needs none.
+        if (!grant && _state.value.hasPin != false) {
+            _state.update { it.copy(error = OPIN_NEEDS_UNLOCK) }
+            return
+        }
         _state.update { it.copy(saving = true, error = null) }
         runScope.launch {
             try {
                 val ok = withContext(worker) { store.setPin(pin) }
                 if (!ok) {
                     _state.update { it.copy(error = OPIN_SCREEN_SAVE_FAILED) }
-                } else if (!left) {
-                    val status = withContext(worker) { store.status(pairingTokenId()) }
-                    _state.update { it.copy(hasPin = true, status = status, editing = false, revealed = null, saved = true) }
+                } else {
+                    grant = false
+                    // The PIN is saved; a failed status read must not be reported as a failed save.
+                    val status = try {
+                        withContext(worker) { store.status(pairingTokenId()) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logOwnerPinFailure("status after save", e)
+                        null
+                    }
+                    _state.update {
+                        it.copy(
+                            hasPin = true, status = status ?: it.status, editing = false, revealed = null, saved = true,
+                            error = if (status == null) OPIN_SCREEN_READ_FAILED else null,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -129,8 +172,10 @@ class OwnerPinViewModel(
     fun refreshStatus() {
         runScope.launch {
             try {
-                val (has, status) = withContext(worker) { store.hasPin() to store.status(pairingTokenId()) }
-                _state.update { it.copy(hasPin = has, status = status) }
+                val (has, status) = withContext(worker) { readPresence() }
+                _state.update {
+                    it.copy(hasPin = has, status = status, error = if (it.error == OPIN_SCREEN_READ_FAILED) null else it.error)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

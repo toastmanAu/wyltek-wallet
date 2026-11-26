@@ -52,6 +52,8 @@ import com.wyltek.wallet.onboarding.OnboardingViewModel
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
 import com.wyltek.wallet.onboarding.WizardEntry
 import com.wyltek.wallet.onboarding.ownerPinProblem
+import com.wyltek.wallet.ui.security.SecureWindowEffect
+import com.wyltek.wallet.ui.security.findActivity
 import com.wyltek.wallet.WyltekWalletApp
 import com.wyltek.wallet.onboarding.WizardStep
 import com.wyltek.wallet.onboarding.WifiChoice
@@ -480,29 +482,6 @@ private fun OwnerPinField(label: String, value: String, error: String?, onChange
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = NeonCyan, unfocusedBorderColor = CardBorder)
     )
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-/**
- * While composed: FLAG_SECURE, so screenshots and the recent-apps thumbnail cannot capture the screen (the Wi-Fi step,
- * whose Show toggle displays the password). Cleared when it leaves unless the window already had it.
- */
-@Composable
-private fun SecureWindowEffect() {
-    val activity = LocalContext.current.findActivity() ?: return
-    DisposableEffect(activity) {
-        val window = activity.window
-        val hadSecure = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (!hadSecure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
 }
 
 /**

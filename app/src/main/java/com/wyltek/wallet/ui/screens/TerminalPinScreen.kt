@@ -26,7 +26,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +44,7 @@ import com.wyltek.wallet.ownerpin.OwnerPinViewModel
 import com.wyltek.wallet.ownerpin.UnlockPurpose
 import com.wyltek.wallet.ownerpin.decidePinReveal
 import com.wyltek.wallet.ownerpin.ownerPinStatusText
+import com.wyltek.wallet.ui.security.SecureWindowEffect
 import com.wyltek.wallet.ui.security.rememberBiometricAuth
 import com.wyltek.wallet.ui.theme.CardBorder
 import com.wyltek.wallet.ui.theme.DarkSurface
@@ -83,11 +83,11 @@ fun TerminalPinScreen(onBack: () -> Unit, viewModel: OwnerPinViewModel) {
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        viewModel.hide()
+        viewModel.stopped()
         pin = ""
         repeat = ""
     }
-    DisposableEffect(Unit) { onDispose { viewModel.leave() } }
+    SecureWindowEffect() // the shown PIN must not reach screenshots or the recents thumbnail
 
     fun unlock(purpose: UnlockPurpose) {
         biometric.authenticate(

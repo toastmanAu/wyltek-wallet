@@ -9,6 +9,9 @@ sealed interface OwnerPinStatus {
     data object NotOnTerminal : OwnerPinStatus
 }
 
+/** What is stored, told apart: nothing at all is not the same as something present but unusable. */
+enum class PinPresence { Absent, Present, Damaged }
+
 /** PIN and record as ONE value, "<6 digits>|<120 hex>", so a single write changes both or neither. */
 private const val KEY_STATE = "opin_state"
 /** "<since>|<held id>|<token id>" as one value, for the same reason. */
@@ -24,6 +27,14 @@ class OwnerPinStore(private val kv: KeyValueBlobs, private val random: (Int) -> 
     /** True only when the stored state is whole (valid PIN, 60-byte record). */
     @Synchronized
     fun hasPin(): Boolean = state() != null
+
+    /** [PinPresence.Damaged]: a value is stored but is not a whole PIN and record. Never treat that as "no PIN". */
+    @Synchronized
+    fun presence(): PinPresence = when {
+        kv.load(KEY_STATE) == null -> PinPresence.Absent
+        state() != null -> PinPresence.Present
+        else -> PinPresence.Damaged
+    }
 
     /** For display behind the unlock prompt. */
     @Synchronized

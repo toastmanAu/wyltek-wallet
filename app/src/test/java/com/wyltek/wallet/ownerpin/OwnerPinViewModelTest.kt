@@ -6,6 +6,7 @@ import com.wyltek.wallet.onboarding.OPIN_NOT_SIX_DIGITS
 import com.wyltek.wallet.onboarding.OPIN_TOO_SIMPLE
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -21,13 +22,17 @@ import org.junit.Test
 private class VmKv : KeyValueBlobs {
     val m = mutableMapOf<String, String>()
     var failStores = false
+    var failLoads = false
+    /** Loads start failing once a durable write has happened (the status read after a save). */
+    var failLoadsAfterDurable = false
     var durableWrites = 0
-    override fun load(key: String) = m[key]
+    override fun load(key: String): String? { if (failLoads) throw SecurityException("cannot decrypt"); return m[key] }
     override fun store(key: String, value: String) { m[key] = value }
     override fun storeDurably(key: String, value: String) {
         if (failStores) throw IllegalStateException("disk")
         durableWrites++
         m[key] = value
+        if (failLoadsAfterDurable) failLoads = true
     }
     override fun delete(key: String) { m.remove(key) }
 }
@@ -39,9 +44,11 @@ class OwnerPinViewModelTest {
     private var token: String? = "tok1"
     private val escaped = mutableListOf<Throwable>()
 
+    private var vmScope: CoroutineScope? = null
+
     private fun TestScope.vm(): OwnerPinViewModel {
         val d = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(d + SupervisorJob() + CoroutineExceptionHandler { _, e -> escaped += e })
+        val scope = CoroutineScope(d + SupervisorJob() + CoroutineExceptionHandler { _, e -> escaped += e }).also { vmScope = it }
         return OwnerPinViewModel(store, { token }, d, scope)
     }
 
@@ -148,13 +155,105 @@ class OwnerPinViewModelTest {
         assertEquals("739162", store.pin())
     }
 
-    @Test fun leavingDuringASave_doesNotSignalCompletion() = runTest {
+    @Test fun rotation_thenSave_stillSavesAndShowsWaiting() = runTest {
+        // A rotation disposes the composition but keeps the view model: nothing may be switched off by that.
+        store.setPin("482915")
+        val v = vm(); advanceUntilIdle()
+        v.unlocked(UnlockPurpose.Change, PinReveal.Show); advanceUntilIdle()
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertTrue(v.state.value.saved)
+        assertEquals(OwnerPinStatus.Waiting, v.state.value.status)
+        assertFalse(v.state.value.editing)
+    }
+
+    @Test fun scopeCancelledDuringASave_writesNoStateAndDoesNotCrash() = runTest {
         val v = vm(); advanceUntilIdle()
         v.save("739162", "739162")
-        v.leave()
+        vmScope!!.cancel()
         advanceUntilIdle()
         assertFalse(v.state.value.saved)
         assertTrue(escaped.isEmpty())
+    }
+
+    @Test fun save_refusedWithoutAnUnlock_whenAPinExists() = runTest {
+        store.setPin("482915")
+        val v = vm(); advanceUntilIdle()
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.error)
+        assertEquals("482915", store.pin())
+        assertEquals(1, kv.durableWrites) // only the setup write above
+    }
+
+    @Test fun save_refusedWithoutAnUnlock_whenTheStoredValueIsDamaged() = runTest {
+        kv.m["opin_state"] = "garbage"
+        val v = vm(); advanceUntilIdle()
+        assertEquals(true, v.state.value.hasPin)
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.error)
+        assertEquals("garbage", kv.m["opin_state"])
+        // after an unlock the owner can repair it
+        v.unlocked(UnlockPurpose.Change, PinReveal.Show); advanceUntilIdle()
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals("739162", store.pin())
+    }
+
+    @Test fun save_refusedBeforeTheFirstReadFinishes() = runTest {
+        val v = vm()
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.error)
+        assertNull(store.pin())
+    }
+
+    @Test fun stop_closesTheChangeEditor_andDropsTheUnlock() = runTest {
+        store.setPin("482915")
+        val v = vm(); advanceUntilIdle()
+        v.unlocked(UnlockPurpose.Change, PinReveal.Show); advanceUntilIdle()
+        assertTrue(v.state.value.editing)
+        v.stopped()
+        assertFalse(v.state.value.editing)
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.error)
+        assertEquals("482915", store.pin())
+    }
+
+    @Test fun stop_leavesTheFirstPinPathWorking() = runTest {
+        val v = vm(); advanceUntilIdle()
+        v.stopped()
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals("739162", store.pin())
+    }
+
+    @Test fun hideWhileAShowReadIsInFlight_neverPutsThePinBack() = runTest {
+        store.setPin("482915")
+        val v = vm(); advanceUntilIdle()
+        v.unlocked(UnlockPurpose.Show, PinReveal.Show)
+        v.hide()
+        advanceUntilIdle()
+        assertNull(v.state.value.revealed)
+    }
+
+    @Test fun statusReadFailingAfterASuccessfulSave_isNotReportedAsAFailedSave() = runTest {
+        val v = vm(); advanceUntilIdle()
+        kv.failLoadsAfterDurable = true
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertTrue(v.state.value.saved)
+        assertEquals(OPIN_SCREEN_READ_FAILED, v.state.value.error)
+        assertTrue(v.state.value.error != OPIN_SCREEN_SAVE_FAILED)
+        kv.failLoads = false
+        assertEquals("739162", store.pin())
+    }
+
+    @Test fun readError_clearsAfterALaterSuccessfulRefresh_butOtherErrorsStay() = runTest {
+        store.setPin("482915")
+        kv.failLoads = true
+        val v = vm(); advanceUntilIdle()
+        assertEquals(OPIN_SCREEN_READ_FAILED, v.state.value.error)
+        kv.failLoads = false
+        v.refreshStatus(); advanceUntilIdle()
+        assertNull(v.state.value.error)
+        v.unlocked(UnlockPurpose.Show, PinReveal.Refuse("nope"))
+        v.refreshStatus(); advanceUntilIdle()
+        assertEquals("nope", v.state.value.error)
     }
 
     @Test fun statusRefresh_followsTheTerminalsReport() = runTest {

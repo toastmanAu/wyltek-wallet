@@ -189,4 +189,14 @@ class OwnerPinStoreTest {
         s.setPin("482915") // same salt: same record and id, but the terminal has not fetched it
         assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
     }
+
+    @Test fun presence_tellsAbsentFromDamagedFromPresent() {
+        val s = store()
+        assertEquals(PinPresence.Absent, s.presence())
+        kv.m["opin_state"] = "garbage"
+        assertEquals(PinPresence.Damaged, s.presence())
+        assertFalse(s.hasPin())
+        s.setPin("482915")
+        assertEquals(PinPresence.Present, s.presence())
+    }
 }
