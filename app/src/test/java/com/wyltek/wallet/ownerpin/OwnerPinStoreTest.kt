@@ -34,8 +34,8 @@ class OwnerPinStoreTest {
     @Test fun emptyStore() {
         val s = store()
         assertFalse(s.hasPin()); assertNull(s.pin()); assertNull(s.announced()); assertNull(s.record())
-        assertEquals(OwnerPinStatus.NotSet, s.status("tok"))
-        assertEquals(OwnerPinStatus.NotSet, s.status(null))
+        assertEquals(OwnerPinStatus.NotSet, s.status("tok", 0))
+        assertEquals(OwnerPinStatus.NotSet, s.status(null, 0))
     }
 
     @Test fun setPinWritesPinRecordAndId() {
@@ -104,59 +104,59 @@ class OwnerPinStoreTest {
                 good.substring(0, 20) + "zz" + good.substring(22))) {
             kv.m["opin_state"] = bad
             assertFalse(bad, s.hasPin()); assertNull(s.pin()); assertNull(s.record()); assertNull(s.announced())
-            assertEquals(OwnerPinStatus.NotSet, s.status("tok"))
+            assertEquals(OwnerPinStatus.NotSet, s.status("tok", 0))
         }
     }
 
     @Test fun noTokenIsNotOnTerminal() {
         val s = store(); s.setPin("482915")
-        assertEquals(OwnerPinStatus.NotOnTerminal, s.status(null))
+        assertEquals(OwnerPinStatus.NotOnTerminal, s.status(null, 0))
     }
 
     @Test fun waitingUntilTerminalReportsAnnouncedId() {
         val s = store(); s.setPin("482915")
-        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 99))
         s.terminalReported("0000000000000000", "tok", 100)
-        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 100))
         s.terminalReported("none", "tok", 101)
-        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 101))
         s.terminalReported(s.announced(), "tok", 102)
-        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok", 102))
     }
 
     @Test fun sinceDoesNotMoveOnLaterCheckIns() {
         val s = store(); s.setPin("482915")
         s.terminalReported(s.announced(), "tok", 102)
         s.terminalReported(s.announced(), "tok", 500)
-        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok", 500))
     }
 
     @Test fun tokenChangedDropsToWaiting() { // Review Focus 5
         val s = store(); s.setPin("482915")
         s.terminalReported(s.announced(), "tokA", 102)
-        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tokA"))
-        assertEquals(OwnerPinStatus.Waiting, s.status("tokB"))
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tokA", 102))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokB", 102))
         // The new token reporting starts a fresh since, and the old token's report is gone.
         s.terminalReported(s.announced(), "tokB", 900)
-        assertEquals(OwnerPinStatus.OnTerminal(900), s.status("tokB"))
-        assertEquals(OwnerPinStatus.Waiting, s.status("tokA"))
+        assertEquals(OwnerPinStatus.OnTerminal(900), s.status("tokB", 900))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokA", 900))
     }
 
     @Test fun reportUnderDifferentTokenClearsTheOldReport() {
         val s = store(); s.setPin("482915")
         s.terminalReported(s.announced(), "tokA", 102)
         s.terminalReported("0000000000000000", "tokB", 200)
-        assertEquals(OwnerPinStatus.Waiting, s.status("tokA"))
-        assertEquals(OwnerPinStatus.Waiting, s.status("tokB"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokA", 200))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokB", 200))
     }
 
     @Test fun noneOrMalformedHeldClearsTheReport() {
         val s = store(); s.setPin("482915")
         for (bad in listOf("none", "XYZ", "ABCDEF0123456789", "4eb62e1a696d8fb")) {
             s.terminalReported(s.announced(), "tok", 102)
-            assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+            assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok", 102))
             s.terminalReported(bad, "tok", 103)
-            assertEquals(bad, OwnerPinStatus.Waiting, s.status("tok"))
+            assertEquals(bad, OwnerPinStatus.Waiting, s.status("tok", 103))
         }
     }
 
@@ -164,7 +164,7 @@ class OwnerPinStoreTest {
         val s = store(); s.setPin("482915")
         s.terminalReported(s.announced(), "tok", 102)
         s.terminalReported(null, "tok", 200)
-        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok", 200))
     }
 
     @Test fun reportWithoutPinRecordsNothing() {
@@ -177,17 +177,17 @@ class OwnerPinStoreTest {
         val s = store(); s.setPin("482915")
         s.terminalReported(s.announced(), "tok", 102)
         s.setPin("482915")
-        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 102))
         // Even if the terminal re-reports the OLD id, it is not the new announced id.
         s.terminalReported("4eb62e1a696d8fb8", "tok", 300)
-        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 300))
     }
 
     @Test fun setPinClearsTheReportEvenWhenTheIdComesBackTheSame() {
         val s = store(fixedSalt); s.setPin("482915")
         s.terminalReported(s.announced(), "tok", 102)
         s.setPin("482915") // same salt: same record and id, but the terminal has not fetched it
-        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 102))
     }
 
     @Test fun presence_tellsAbsentFromDamagedFromPresent() {
@@ -198,5 +198,62 @@ class OwnerPinStoreTest {
         assertFalse(s.hasPin())
         s.setPin("482915")
         assertEquals(PinPresence.Present, s.presence())
+    }
+
+    // ── The report expires (final review I2) ─────────────────────────────────
+
+    @Test fun freshReportIsOnTerminal() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 1000)
+        assertEquals(OwnerPinStatus.OnTerminal(1000), s.status("tok", 1000))
+        assertEquals(OwnerPinStatus.OnTerminal(1000), s.status("tok", 1120))
+    }
+
+    @Test fun noMatchingCheckInFor121SecondsReadsWaiting() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 1000)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 1121))
+    }
+
+    @Test fun aLaterMatchingCheckInIsOnTerminalAgainWithTheOriginalSince() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 1000)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 1500))
+        s.terminalReported(s.announced(), "tok", 1600)
+        assertEquals(OwnerPinStatus.OnTerminal(1000), s.status("tok", 1600))
+        assertEquals(OwnerPinStatus.OnTerminal(1000), s.status("tok", 1720))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok", 1721))
+    }
+
+    @Test fun aTokenChangeReadsWaitingEvenWhileTheCheckInIsFresh() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tokA", 1000)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokB", 1001))
+    }
+
+    @Test fun aCheckInUnderAnotherTokenDoesNotKeepTheOldOneFresh() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tokA", 1000)
+        s.terminalReported(s.announced(), "tokB", 1100)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokA", 1100))
+        assertEquals(OwnerPinStatus.OnTerminal(1100), s.status("tokB", 1100))
+    }
+
+    @Test fun afterARestartTheStoredReportReadsWaitingUntilTheFirstMatchingCheckIn() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 1000)
+        val restarted = OwnerPinStore(kv) { n -> ByteArray(n) } // same disk, fresh process
+        assertEquals(OwnerPinStatus.Waiting, restarted.status("tok", 1001))
+        restarted.terminalReported(restarted.announced(), "tok", 1030)
+        assertEquals(OwnerPinStatus.OnTerminal(1000), restarted.status("tok", 1030))
+    }
+
+    @Test fun matchingCheckInsDoNotWriteToDisk() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 1000)
+        kv.writesLeft = 0 // any further write would throw
+        s.terminalReported(s.announced(), "tok", 1060)
+        s.terminalReported(s.announced(), "tok", 1120)
+        assertEquals(OwnerPinStatus.OnTerminal(1000), s.status("tok", 1200))
     }
 }

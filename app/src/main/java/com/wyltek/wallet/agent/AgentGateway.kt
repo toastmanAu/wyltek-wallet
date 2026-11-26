@@ -490,6 +490,11 @@ class AgentGateway(context: Context) : AgentDispatchPort {
 
     private val ownerPinStore: com.wyltek.wallet.ownerpin.OwnerPinStore get() = (app as com.wyltek.wallet.WyltekWalletApp).ownerPinStore
 
+    /**
+     * Checks only that [token] is a live terminal token, NOT that its bound account is still on this phone. So it must
+     * only be called after terminalNetwork or merchantProfile returned Ok for the same request: that is where the
+     * bound-account check happens.
+     */
     override suspend fun terminalOwnerPinAnnounce(token: String, terminalPin: String?, nowUnix: Long, report: Boolean): String? =
         terminalPinAnnounceReply(
             terminalAuth(token)?.tokenId,

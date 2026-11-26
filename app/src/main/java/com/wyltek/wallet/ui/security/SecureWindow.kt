@@ -15,8 +15,9 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * While composed: FLAG_SECURE, so screenshots and the recent-apps thumbnail cannot capture the screen (the Wi-Fi step,
- * whose Show toggle displays the password). Cleared when it leaves unless the window already had it.
+ * While composed: FLAG_SECURE, so screenshots and the recent-apps thumbnail cannot capture the screen. Used by every
+ * screen that can put a secret on display: the wizard's Wi-Fi step (its Show toggle displays the password) and the
+ * Terminal PIN screen (the shown PIN). Cleared when it leaves unless the window already had it.
  */
 @Composable
 fun SecureWindowEffect() {

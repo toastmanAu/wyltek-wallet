@@ -2,7 +2,6 @@ package com.wyltek.wallet.ownerpin
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.wyltek.wallet.onboarding.ownerPinProblem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +16,7 @@ import kotlinx.coroutines.withContext
 const val OPIN_SCREEN_SAVE_FAILED = "Could not save the PIN. Try again."
 const val OPIN_SCREEN_READ_FAILED = "Could not read the PIN. Try again."
 const val OPIN_NEEDS_UNLOCK = "Confirm it is you first."
+const val OPIN_SCREEN_DAMAGED = "The saved PIN cannot be read. Choose a new one."
 
 enum class UnlockPurpose { Show, Change }
 
@@ -42,6 +42,8 @@ class OwnerPinViewModel(
     private val pairingTokenId: () -> String?,
     private val worker: CoroutineDispatcher = Dispatchers.Default,
     scope: CoroutineScope? = null,
+    /** Wall-clock seconds; "On the terminal" holds only while the terminal keeps checking in. */
+    private val nowUnix: () -> Long = { System.currentTimeMillis() / 1000 },
 ) : ViewModel() {
     private val runScope: CoroutineScope by lazy { scope ?: viewModelScope }
 
@@ -69,7 +71,7 @@ class OwnerPinViewModel(
 
     /** hasPin false only when nothing at all is stored: a damaged value counts as a PIN that needs an unlock. */
     private fun readPresence(): Pair<Boolean, OwnerPinStatus> =
-        (store.presence() != PinPresence.Absent) to store.status(pairingTokenId())
+        (store.presence() != PinPresence.Absent) to store.status(pairingTokenId(), nowUnix())
 
     /** The unlock prompt finished with [decision]; nothing is shown or opened unless it allows it. */
     fun unlocked(purpose: UnlockPurpose, decision: PinReveal) {
@@ -92,7 +94,14 @@ class OwnerPinViewModel(
                 runScope.launch {
                 try {
                     val pin = withContext(worker) { store.pin() }
-                    _state.update { if (gen != showGen) it else it.copy(revealed = pin, noLockWarning = pin != null && warning, error = null) }
+                    if (gen != showGen) return@launch // hidden (or stopped) meanwhile
+                    if (pin == null) {
+                        // Nothing whole to show (a damaged value): the unlock just passed, so open the change editor.
+                        grant = true
+                        _state.update { it.copy(editing = true, revealed = null, noLockWarning = false, error = OPIN_SCREEN_DAMAGED, saved = false) }
+                    } else {
+                        _state.update { it.copy(revealed = pin, noLockWarning = warning, error = null) }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -143,7 +152,7 @@ class OwnerPinViewModel(
                     grant = false
                     // The PIN is saved; a failed status read must not be reported as a failed save.
                     val status = try {
-                        withContext(worker) { store.status(pairingTokenId()) }
+                        withContext(worker) { store.status(pairingTokenId(), nowUnix()) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

@@ -19,6 +19,19 @@ fun checkOwnerPin(pin: String): PinRule {
     return PinRule.Ok
 }
 
+const val OPIN_NOT_SIX_DIGITS: String = "Use 6 digits"
+const val OPIN_TOO_SIMPLE: String = "Choose a PIN that is harder to guess"
+const val OPIN_MISMATCH: String = "The two PINs do not match"
+const val OPIN_SAVE_FAILED: String = "The PIN could not be saved on this phone. Try again."
+const val OPIN_SAVED_FOR_TERMINAL: String = "PIN saved. The terminal will pick it up within a minute."
+
+/** Why [pin] and [repeat] cannot be accepted yet, in words; null when the pair is valid. */
+fun ownerPinProblem(pin: String, repeat: String): String? = when (checkOwnerPin(pin)) {
+    PinRule.NotSixDigits -> OPIN_NOT_SIX_DIGITS
+    PinRule.TooSimple -> OPIN_TOO_SIMPLE
+    PinRule.Ok -> if (pin != repeat) OPIN_MISMATCH else null
+}
+
 /**
  * The 60-byte record the terminal stores instead of the PIN (little-endian):
  * "BBPN", version 1, 3 reserved zero bytes, iters u32, salt 16, PBKDF2-HMAC-SHA256 hash 32.

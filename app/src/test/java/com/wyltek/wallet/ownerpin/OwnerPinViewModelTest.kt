@@ -1,9 +1,6 @@
 package com.wyltek.wallet.ownerpin
 
 import com.wyltek.wallet.feedback.KeyValueBlobs
-import com.wyltek.wallet.onboarding.OPIN_MISMATCH
-import com.wyltek.wallet.onboarding.OPIN_NOT_SIX_DIGITS
-import com.wyltek.wallet.onboarding.OPIN_TOO_SIMPLE
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
@@ -42,6 +39,7 @@ class OwnerPinViewModelTest {
     private val kv = VmKv()
     private val store = OwnerPinStore(kv) { n -> ByteArray(n) { it.toByte() } }
     private var token: String? = "tok1"
+    private var clock = 100L
     private val escaped = mutableListOf<Throwable>()
 
     private var vmScope: CoroutineScope? = null
@@ -49,7 +47,7 @@ class OwnerPinViewModelTest {
     private fun TestScope.vm(): OwnerPinViewModel {
         val d = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(d + SupervisorJob() + CoroutineExceptionHandler { _, e -> escaped += e }).also { vmScope = it }
-        return OwnerPinViewModel(store, { token }, d, scope)
+        return OwnerPinViewModel(store, { token }, d, scope, nowUnix = { clock })
     }
 
     @Test fun noPinYet_statusNotSet_andNothingToReveal() = runTest {
@@ -280,5 +278,53 @@ class OwnerPinViewModelTest {
         advanceUntilIdle()
         assertTrue(v.state.value.error != null)
         assertTrue(escaped.isEmpty())
+    }
+
+    @Test fun statusRefresh_dropsToWaitingWhenTheTerminalStopsCheckingIn() = runTest { // final review I2
+        store.setPin("482915")
+        store.terminalReported(store.announced(), "tok1", 100L)
+        val v = vm(); advanceUntilIdle()
+        assertEquals(OwnerPinStatus.OnTerminal(100L), v.state.value.status)
+        clock = 221L
+        v.refreshStatus(); advanceUntilIdle()
+        assertEquals(OwnerPinStatus.Waiting, v.state.value.status)
+        store.terminalReported(store.announced(), "tok1", 230L)
+        clock = 230L
+        v.refreshStatus(); advanceUntilIdle()
+        assertEquals(OwnerPinStatus.OnTerminal(100L), v.state.value.status)
+    }
+
+    @Test fun show_withADamagedValue_saysSoAndOpensTheEditor() = runTest { // final review M4
+        kv.m["opin_state"] = "garbage"
+        val v = vm(); advanceUntilIdle()
+        v.unlocked(UnlockPurpose.Show, PinReveal.Show); advanceUntilIdle()
+        assertNull(v.state.value.revealed)
+        assertEquals(OPIN_SCREEN_DAMAGED, v.state.value.error)
+        assertEquals("The saved PIN cannot be read. Choose a new one.", OPIN_SCREEN_DAMAGED)
+        assertTrue(v.state.value.editing)
+        // the unlock that just passed lets the owner repair it
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals("739162", store.pin())
+    }
+
+    @Test fun show_refusedUnlock_withADamagedValue_opensNothing() = runTest {
+        kv.m["opin_state"] = "garbage"
+        val v = vm(); advanceUntilIdle()
+        v.unlocked(UnlockPurpose.Show, PinReveal.Refuse(null)); advanceUntilIdle()
+        assertFalse(v.state.value.editing)
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.error)
+        assertEquals("garbage", kv.m["opin_state"])
+    }
+
+    @Test fun hideBeforeADamagedShowReadFinishes_opensNoEditor() = runTest {
+        kv.m["opin_state"] = "garbage"
+        val v = vm(); advanceUntilIdle()
+        v.unlocked(UnlockPurpose.Show, PinReveal.Show)
+        v.stopped()
+        advanceUntilIdle()
+        assertFalse(v.state.value.editing)
+        v.save("739162", "739162"); advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.error)
     }
 }

@@ -21,6 +21,7 @@ class TerminalOwnerPinRoutesTest {
         val announce: String? = null,
         val pin: TerminalPinResult = TerminalPinResult.BadToken,
         val announceThrows: Throwable? = null,
+        val logo: String? = null,
     ) : AgentDispatchPort {
         var announceCalls = 0
         var reportedCalls = 0
@@ -38,6 +39,7 @@ class TerminalOwnerPinRoutesTest {
             announceThrows?.let { throw it }; seenPinHeader = terminalPin; return announce
         }
         override suspend fun terminalOwnerPin(token: String) = pin
+        override suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? = logo
     }
 
     private fun hdr(pin: String? = null): (String) -> String? = {
@@ -52,6 +54,14 @@ class TerminalOwnerPinRoutesTest {
         assertEquals(200, r.status)
         assertEquals("""{"network":"mainnet"}""", r.body)
         assertEquals(mapOf("x-terminal-pin" to id), r.headers)
+    }
+
+    @Test fun network_logoAndPin_bothHeaders_exactly() = runBlocking {
+        val logoId = "0123456789abcdef"
+        val r = routeAgentRequest("GET", "/v1/terminal/network", hdr(), "", Fake(announce = id, logo = logoId))
+        assertEquals(200, r.status)
+        assertEquals("""{"network":"mainnet"}""", r.body)
+        assertEquals(mapOf("x-terminal-logo" to logoId, "x-terminal-pin" to id), r.headers)
     }
 
     @Test fun network_noPin_noHeader() = runBlocking {

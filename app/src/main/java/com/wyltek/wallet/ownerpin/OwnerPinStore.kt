@@ -17,12 +17,21 @@ private const val KEY_STATE = "opin_state"
 /** "<since>|<held id>|<token id>" as one value, for the same reason. */
 private const val KEY_REPORT = "opin_report"
 private val ID_RE = Regex("[0-9a-f]{16}")
+/** "On the terminal" lasts this long after the last matching check-in (the terminal checks in about once a minute). */
+const val OPIN_ON_TERMINAL_FRESH_SECONDS = 120L
 
 /**
  * The owner PIN and its terminal record. [kv] must be the encrypted store: the digits live only there, and are
  * never logged. Storage failures throw, so a failed write is never reported as "set".
  */
 class OwnerPinStore(private val kv: KeyValueBlobs, private val random: (Int) -> ByteArray) {
+
+    /**
+     * When the terminal last checked in holding the stored report's id under its token (every matching check-in makes
+     * the report that id and token, and any other report clears it). Memory only, no disk write per check-in, so after
+     * a restart the status reads Waiting until the next matching check-in.
+     */
+    private var lastMatchUnix: Long? = null
 
     /** True only when the stored state is whole (valid PIN, 60-byte record). */
     @Synchronized
@@ -66,16 +75,24 @@ class OwnerPinStore(private val kv: KeyValueBlobs, private val random: (Int) -> 
         if (!ID_RE.matches(held) || held != announced) { clearReport(); return }
         // Same id under the same token again: the first time it became true stays.
         val current = report()
-        if (current != null && current.second == held && current.third == tokenId) return
-        kv.store(KEY_REPORT, "$nowUnix|$held|$tokenId")
+        if (current == null || current.second != held || current.third != tokenId) kv.store(KEY_REPORT, "$nowUnix|$held|$tokenId")
+        lastMatchUnix = nowUnix
     }
 
+    /**
+     * OnTerminal only while the terminal keeps checking in with the announced id under [currentTokenId]: the last
+     * matching check-in must be at most [OPIN_ON_TERMINAL_FRESH_SECONDS] before [nowUnix]. Its "since" is the first
+     * time that became true for this id and token.
+     */
     @Synchronized
-    fun status(currentTokenId: String?): OwnerPinStatus {
+    fun status(currentTokenId: String?, nowUnix: Long): OwnerPinStatus {
         val announced = announced() ?: return OwnerPinStatus.NotSet
         if (currentTokenId == null) return OwnerPinStatus.NotOnTerminal
         val (since, held, token) = report() ?: return OwnerPinStatus.Waiting
         if (held != announced || token != currentTokenId) return OwnerPinStatus.Waiting
+        // A terminal that stopped checking in (token forgotten, reflashed, reset) no longer counts as holding it.
+        val seen = lastMatchUnix ?: return OwnerPinStatus.Waiting
+        if (nowUnix - seen !in 0..OPIN_ON_TERMINAL_FRESH_SECONDS) return OwnerPinStatus.Waiting
         return OwnerPinStatus.OnTerminal(since)
     }
 

@@ -15,7 +15,12 @@ import com.wyltek.wallet.feedback.KeyValueBlobs
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
 import com.wyltek.wallet.feedback.WizardTokenRef
+import com.wyltek.wallet.ownerpin.OPIN_NEEDS_UNLOCK
+import com.wyltek.wallet.ownerpin.OPIN_SAVE_FAILED
+import com.wyltek.wallet.ownerpin.OPIN_UNLOCK_FAILED
 import com.wyltek.wallet.ownerpin.OwnerPinStore
+import com.wyltek.wallet.ownerpin.PinReveal
+import com.wyltek.wallet.ownerpin.ownerPinProblem
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,11 +45,17 @@ private const val SECRET_TOKEN = "En0KE2JpcmQtc2VjcmV0LXRva2VuLXZhbHVl"
 private class MemBlobs : KeyValueBlobs {
     val map: MutableMap<String, String> = mutableMapOf()
     var failStoreOf: String? = null
+    var failLoadOf: String? = null
+    val storeCount: MutableMap<String, Int> = mutableMapOf()
     /** Runs inside store(), before the value lands: lets a test act while a write is in flight. */
     var duringStore: ((String) -> Unit)? = null
-    override fun load(key: String): String? = map[key]
+    override fun load(key: String): String? {
+        if (key == failLoadOf) throw IllegalStateException("cannot decrypt")
+        return map[key]
+    }
     override fun store(key: String, value: String) {
         if (key == failStoreOf) throw IllegalStateException("keystore unavailable")
+        storeCount[key] = (storeCount[key] ?: 0) + 1
         duringStore?.invoke(key)
         map[key] = value
     }
@@ -111,11 +122,12 @@ class OnboardingViewModelTest {
     private val ownerPin = OwnerPinStore(opinBlobs) { n -> ByteArray(n) { it.toByte() } }
     private val profile = MerchantProfile("Njeri", "Mama Njeri's Shop", "Nairobi", ADDR)
     private var clockSeconds = 1_795_000_000L
+    private val logs = mutableListOf<String>()
 
     // A sibling scope on the test scheduler: advanceUntilIdle skips backgroundScope work, so it is not used here.
     private fun TestScope.vm(): OnboardingViewModel {
         val d = StandardTestDispatcher(testScheduler)
-        return OnboardingViewModel(store, ports, flags, ownerPin, scope = TestScope(d), io = d, nowUnixSeconds = { clockSeconds })
+        return OnboardingViewModel(store, ports, flags, ownerPin, scope = TestScope(d), io = d, nowUnixSeconds = { clockSeconds }, log = { logs += it })
     }
 
     /** A pre-existing eligible wallet with saved details, driven to the Wi-Fi step from Settings. */
@@ -1016,5 +1028,222 @@ class OnboardingViewModelTest {
         val v = vm()
         v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
         assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+    }
+
+    // ── Replacing a PIN needs the unlock (final review I1) ──────────────────
+
+    @Test fun aFirstPinNeedsNoUnlock() = runTest {
+        val v = atOwnerPin()
+        assertFalse(v.state.value.ownerPinLocked)
+    }
+
+    @Test fun replacingAPinIsRefusedWithoutAnUnlock() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        assertTrue(v.state.value.ownerPinLocked)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.ownerPinError)
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertTrue(ports.minted.isEmpty())
+    }
+
+    @Test fun replacingAPinWorksAfterAnUnlock() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        assertFalse(v.state.value.ownerPinLocked)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+    }
+
+    @Test fun aPhoneWithNoScreenLockMayReplaceIt() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.ShowWithWarning)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+    }
+
+    @Test fun aFailedUnlockLeavesItLockedAndSaysWhy() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Refuse(OPIN_UNLOCK_FAILED))
+        assertFalse(v.holdsOwnerPinGrant)
+        assertTrue(v.state.value.ownerPinLocked)
+        assertEquals(OPIN_UNLOCK_FAILED, v.state.value.ownerPinError)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    @Test fun aGrantedReplaceWhoseStoreFailsKeepsTheOldPin() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        opinBlobs.failStoreOf = "opin_state"
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals(OPIN_SAVE_FAILED, v.state.value.ownerPinError)
+        opinBlobs.failStoreOf = null
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+    }
+
+    @Test fun aDamagedValueIsRefusedWithoutAnUnlock() = runTest {
+        opinBlobs.map["opin_state"] = "garbage"
+        val v = atOwnerPin()
+        assertFalse(v.state.value.ownerPinExists) // nothing to keep
+        assertTrue(v.state.value.ownerPinLocked)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.ownerPinError)
+        assertEquals("garbage", opinBlobs.map["opin_state"])
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+    }
+
+    @Test fun anUnreadableStoreIsRefusedWithoutAnUnlockAndLogged() = runTest {
+        ownerPin.setPin("482915")
+        opinBlobs.failLoadOf = "opin_state"
+        val v = atOwnerPin()
+        assertTrue(v.state.value.ownerPinLocked)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.ownerPinError)
+        opinBlobs.failLoadOf = null
+        assertEquals("482915", ownerPin.pin())
+        assertTrue(logs.toString(), logs.any { it.contains("IllegalStateException") })
+        assertFalse(logs.any { it.contains("cannot decrypt") })
+    }
+
+    @Test fun aDoubleTapWhileSavingRunsSetPinOnce() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("482915", "482915")
+        v.submitOwnerPin("482915", "482915")
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals(1, opinBlobs.storeCount["opin_state"])
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    @Test fun theGrantIsDroppedAfterASave() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+        assertFalse(v.holdsOwnerPinGrant)
+        v.back()
+        v.editWifi("Shop WiFi", SECRET_PASS)
+        v.submitWifi()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertTrue(v.state.value.ownerPinLocked)
+        v.submitOwnerPin("584730", "584730")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+        assertEquals(OPIN_NEEDS_UNLOCK, v.state.value.ownerPinError)
+    }
+
+    @Test fun theGrantIsDroppedWhenTheStepIsLeft() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        assertTrue(v.holdsOwnerPinGrant)
+        assertTrue(v.back())
+        assertFalse(v.holdsOwnerPinGrant)
+        v.submitWifi()
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    @Test fun theGrantIsDroppedByKeepIt() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.keepOwnerPin()
+        assertFalse(v.holdsOwnerPinGrant)
+        advanceUntilIdle()
+        v.back(); v.editWifi("Shop WiFi", SECRET_PASS); v.submitWifi()
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    @Test fun anUnlockOutsideThePinStepGrantsNothing() = runTest {
+        ownerPin.setPin("482915")
+        val v = atWifiWithExistingWallet()
+        v.ownerPinUnlocked(PinReveal.Show)
+        assertFalse(v.holdsOwnerPinGrant)
+        v.editWifi("Shop WiFi", SECRET_PASS)
+        v.submitWifi()
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    // ── Ending the step (final review M1, M2) ────────────────────────────────
+
+    @Test fun aResumedPairedShopEndsDoneAfterSavingThePin() = runTest {
+        store.saveProfile(profile)
+        store.saveLink(TerminalLink("T", "tok", "1.0"))
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertEquals(WizardStep.DONE, v.state.value.step)
+        assertEquals("PIN saved. The terminal will pick it up within a minute.", v.state.value.doneNote)
+        assertTrue(ports.minted.isEmpty())
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    @Test fun aResumedPairedShopThatGoesThroughWifiStillGetsACode() = runTest {
+        store.saveProfile(profile)
+        store.saveLink(TerminalLink("T", "tok", "1.0"))
+        val v = vm()
+        v.start(WizardEntry.SETTINGS, merchantAccount(), listOf(merchantAccount()), merchantPhrasePending = false)
+        assertTrue(v.back())
+        v.editWifi("Shop WiFi", SECRET_PASS)
+        v.submitWifi()
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+        assertNotNull(v.state.value.qr)
+        assertNull(v.state.value.doneNote)
+    }
+
+    @Test fun aFreshSetupNeverShowsTheDoneNote() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertNull(v.state.value.doneNote)
+    }
+
+    @Test fun theGrantIsDroppedWhenTheWizardCloses() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.finish()
+        assertFalse(v.holdsOwnerPinGrant)
+    }
+
+    @Test fun backDuringASaveStaysWhereBackWent() = runTest {
+        val v = atOwnerPin()
+        v.submitOwnerPin("482915", "482915")
+        assertTrue(v.back())
+        advanceUntilIdle()
+        assertEquals(WizardStep.WIFI, v.state.value.step)
+        assertTrue(ports.minted.isEmpty())
+        assertEquals("482915", ownerPin.pin())
     }
 }

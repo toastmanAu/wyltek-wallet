@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.wyltek.wallet.onboarding.ownerPinProblem
+import com.wyltek.wallet.ownerpin.ownerPinProblem
 import com.wyltek.wallet.ownerpin.OwnerPinViewModel
 import com.wyltek.wallet.ownerpin.UnlockPurpose
 import com.wyltek.wallet.ownerpin.decidePinReveal
