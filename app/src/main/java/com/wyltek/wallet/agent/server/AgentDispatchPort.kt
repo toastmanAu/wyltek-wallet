@@ -60,6 +60,16 @@ interface AgentDispatchPort {
      */
     suspend fun terminalLogoAnnounce(token: String, terminalLogo: String?, nowUnix: Long): String? = null
 
+    /**
+     * The owner PIN id for the reply header (16 hex), null when the token is not authorised or no PIN is set.
+     * [terminalPin] is the request's validated x-terminal-pin (null = not sent); it is reported to the store only when
+     * [report] (the set-up profile fetch announces without reporting).
+     */
+    suspend fun terminalOwnerPinAnnounce(token: String, terminalPin: String?, nowUnix: Long, report: Boolean): String? = null
+
+    /** The owner PIN record for the paired terminal. Same token rule as [terminalLogo]. */
+    suspend fun terminalOwnerPin(token: String): TerminalPinResult = TerminalPinResult.BadToken
+
     /** The published logo blob for the paired terminal. Same token rule as [terminalNetwork]. */
     suspend fun terminalLogo(token: String): TerminalLogoResult = TerminalLogoResult.BadToken
 }

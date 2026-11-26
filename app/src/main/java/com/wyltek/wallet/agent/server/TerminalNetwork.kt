@@ -110,6 +110,27 @@ fun terminalLogoAnnounceReply(authorisedTokenId: String?, report: (String) -> Un
     return announced()
 }
 
+sealed interface TerminalPinResult {
+    data object BadToken : TerminalPinResult
+    /** No owner PIN is set. */
+    data object None : TerminalPinResult
+    class Ok(val record: ByteArray) : TerminalPinResult
+}
+
+/** GET /v1/terminal/pin: as [terminalLogoReply]; an unauthorised token or a gone bound account reads nothing. */
+fun terminalPinReply(authorisedTokenId: String?, boundAccountPresent: Boolean, record: () -> ByteArray?): TerminalPinResult {
+    if (authorisedTokenId == null || !boundAccountPresent) return TerminalPinResult.BadToken
+    val rec = record() ?: return TerminalPinResult.None
+    return TerminalPinResult.Ok(rec)
+}
+
+/** The PIN announce path: an unauthorised token learns nothing, records nothing and reads nothing (null); null too when no PIN is set. */
+fun terminalPinAnnounceReply(authorisedTokenId: String?, report: (String) -> Unit, announced: () -> String?): String? {
+    if (authorisedTokenId == null) return null
+    report(authorisedTokenId)
+    return announced()
+}
+
 /**
  * The word GET /v1/terminal/network sends, and the one a terminal claims in `x-terminal-network`. It names the
  * ADDRESS PREFIX family (ckb1 = "mainnet", ckt1 = "testnet"), which is all the terminal can know: a devnet account

@@ -27,6 +27,25 @@ private val LOGO_ID_RE = Regex("[0-9a-f]{16}")
 fun terminalLogoHeaderOrNull(value: String?): String? =
     value?.takeIf { it == "none" || LOGO_ID_RE.matches(it) }
 
+/** The terminal's `x-terminal-pin` request header: 16 lower-case hex or `none`, else untrusted noise. */
+fun terminalOwnerPinHeaderOrNull(value: String?): String? = terminalLogoHeaderOrNull(value)
+
+/**
+ * The reply headers announcing the owner PIN. The PIN is optional: a failure here must not cost the terminal its
+ * answer, and then no PIN header is sent. A stored odd value never reaches a header.
+ */
+private suspend fun ownerPinHeaders(port: AgentDispatchPort, token: String, terminalPin: String?, now: Long, report: Boolean): Map<String, String> {
+    val announced = try {
+        port.terminalOwnerPinAnnounce(token, terminalPin, now, report)?.takeIf { LOGO_ID_RE.matches(it) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        runCatching { android.util.Log.w("AgentRouter", "owner PIN announce failed: ${e.javaClass.simpleName}") }
+        null
+    }
+    return if (announced == null) emptyMap() else mapOf("x-terminal-pin" to announced)
+}
+
 private val json = Json { ignoreUnknownKeys = true }
 
 /**
@@ -48,6 +67,7 @@ private val json = Json { ignoreUnknownKeys = true }
  *   POST /v1/terminal/hello        — a paired terminal announces itself (x-device-token, no scope)
  *   GET  /v1/terminal/network      — the network a paired terminal is served on: {"network":"mainnet"|"testnet"} (x-device-token, no scope)
  *   GET  /v1/terminal/logo         — the published merchant logo blob, octet-stream (x-device-token, no scope); 404 when none
+ *   GET  /v1/terminal/pin          — the 60-byte owner PIN record, octet-stream (x-device-token, no scope); 404 when none
  *   GET  /v1/prepaid/staff         — active staff keys that have a PIN (key_id, pin_ver, pin_check; max 16) for terminals (x-device-token)
  *
  * [port] is an [AgentDispatchPort] — on device it is an adapter over AgentGateway;
@@ -181,7 +201,8 @@ suspend fun routeAgentRequest(
                         is MerchantProfileResult.Ok -> RouteResult(
                             200, "application/json",
                             "{\"name\":\"${v.profile.name}\",\"business_name\":\"${v.profile.business_name}\"," +
-                                "\"location\":\"${v.profile.location}\",\"ckb_address\":\"${v.profile.ckb_address}\"}"
+                                "\"location\":\"${v.profile.location}\",\"ckb_address\":\"${v.profile.ckb_address}\"}",
+                            headers = ownerPinHeaders(port, token, null, System.currentTimeMillis() / 1000, report = false)
                         )
                         else -> RouteResult(404)
                     }
@@ -218,7 +239,8 @@ suspend fun routeAgentRequest(
                     }
                     RouteResult(
                         200, "application/json", "{\"network\":\"${terminalNetworkWord(r.network)}\"}",
-                        headers = if (announced == null) emptyMap() else mapOf("x-terminal-logo" to announced)
+                        headers = (if (announced == null) emptyMap() else mapOf("x-terminal-logo" to announced)) +
+                            ownerPinHeaders(port, token, terminalOwnerPinHeaderOrNull(header("x-terminal-pin")), now, report = true)
                     )
                 }
             }
@@ -229,6 +251,15 @@ suspend fun routeAgentRequest(
                 TerminalLogoResult.BadToken -> RouteResult(401)
                 TerminalLogoResult.None -> RouteResult(404)
                 is TerminalLogoResult.Ok -> RouteResult(200, "application/octet-stream", bytes = r.blob)
+            }
+        }
+
+        method == "GET" && path == "/v1/terminal/pin" -> {
+            val token = header("x-device-token") ?: return RouteResult(401)
+            when (val r = port.terminalOwnerPin(token)) {
+                TerminalPinResult.BadToken -> RouteResult(401)
+                TerminalPinResult.None -> RouteResult(404)
+                is TerminalPinResult.Ok -> RouteResult(200, "application/octet-stream", bytes = r.record)
             }
         }
 

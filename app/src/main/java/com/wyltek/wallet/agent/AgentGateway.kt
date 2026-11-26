@@ -43,6 +43,9 @@ import com.wyltek.wallet.agent.server.TerminalLogoResult
 import com.wyltek.wallet.agent.server.terminalLogoAnnounceReply
 import com.wyltek.wallet.agent.server.terminalLogoReply
 import com.wyltek.wallet.agent.server.TerminalNetworkResult
+import com.wyltek.wallet.agent.server.TerminalPinResult
+import com.wyltek.wallet.agent.server.terminalPinAnnounceReply
+import com.wyltek.wallet.agent.server.terminalPinReply
 import com.wyltek.wallet.agent.server.chainReadNetworkOk
 import com.wyltek.wallet.agent.server.effectiveAccount
 import com.wyltek.wallet.agent.server.effectiveAccountFor
@@ -483,6 +486,23 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         val accountHere = reg != null &&
             effectiveAccountFor(reg.account, repository.getAllAccounts(), repository.getCurrentNetwork()) != null
         return terminalLogoReply(reg?.tokenId, accountHere) { logoStore.publishedBlob() }
+    }
+
+    private val ownerPinStore: com.wyltek.wallet.ownerpin.OwnerPinStore get() = (app as com.wyltek.wallet.WyltekWalletApp).ownerPinStore
+
+    override suspend fun terminalOwnerPinAnnounce(token: String, terminalPin: String?, nowUnix: Long, report: Boolean): String? =
+        terminalPinAnnounceReply(
+            terminalAuth(token)?.tokenId,
+            { id -> if (report) ownerPinStore.terminalReported(terminalPin, id, nowUnix) },
+            { ownerPinStore.announced() }
+        )
+
+    override suspend fun terminalOwnerPin(token: String): TerminalPinResult {
+        val reg = terminalAuth(token)
+        // Like /logo: the token's bound account must still be on this phone.
+        val accountHere = reg != null &&
+            effectiveAccountFor(reg.account, repository.getAllAccounts(), repository.getCurrentNetwork()) != null
+        return terminalPinReply(reg?.tokenId, accountHere) { ownerPinStore.record() }
     }
 
     /** The address the terminal pairing token is bound to; null when no terminal is paired (or its key is revoked). */
