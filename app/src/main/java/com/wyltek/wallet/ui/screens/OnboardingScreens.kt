@@ -51,6 +51,7 @@ import com.wyltek.wallet.onboarding.OnboardingUiState
 import com.wyltek.wallet.onboarding.OnboardingViewModel
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
 import com.wyltek.wallet.onboarding.WizardEntry
+import com.wyltek.wallet.ownerpin.OPIN_CHANGE_IN_SETTINGS
 import com.wyltek.wallet.ownerpin.PinReveal
 import com.wyltek.wallet.ownerpin.decidePinReveal
 import com.wyltek.wallet.ownerpin.ownerPinProblem
@@ -445,6 +446,14 @@ private fun OwnerPinStep(
     }
     StepScaffold(title = "Choose a terminal PIN", onBack = onBack) {
         when {
+            // A paired terminal keeps the PIN it knows; the view model refuses a change here as well.
+            s.ownerPinChangeInSettings -> {
+                Text("This Vault already has a terminal PIN", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(OPIN_CHANGE_IN_SETTINGS, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Button(onClick = onKeep, enabled = !s.busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)) {
+                    Text("Keep it", color = DarkBackground)
+                }
+            }
             s.ownerPinLocked && s.ownerPinExists -> {
                 Text("This Vault already has a terminal PIN", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Text(

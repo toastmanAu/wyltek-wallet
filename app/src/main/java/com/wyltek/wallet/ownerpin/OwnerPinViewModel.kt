@@ -17,6 +17,8 @@ const val OPIN_SCREEN_SAVE_FAILED = "Could not save the PIN. Try again."
 const val OPIN_SCREEN_READ_FAILED = "Could not read the PIN. Try again."
 const val OPIN_NEEDS_UNLOCK = "Confirm it is you first."
 const val OPIN_SCREEN_DAMAGED = "The saved PIN cannot be read. Choose a new one."
+/** The set-up wizard's PIN step when a terminal is already paired: it keeps the PIN that terminal knows. */
+const val OPIN_CHANGE_IN_SETTINGS = "To change the PIN, use Terminal PIN in Settings. The terminal picks it up by itself."
 
 enum class UnlockPurpose { Show, Change }
 

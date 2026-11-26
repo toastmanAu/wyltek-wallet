@@ -15,6 +15,7 @@ import com.wyltek.wallet.feedback.KeyValueBlobs
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
 import com.wyltek.wallet.feedback.WizardTokenRef
+import com.wyltek.wallet.ownerpin.OPIN_CHANGE_IN_SETTINGS
 import com.wyltek.wallet.ownerpin.OPIN_NEEDS_UNLOCK
 import com.wyltek.wallet.ownerpin.OPIN_SAVE_FAILED
 import com.wyltek.wallet.ownerpin.OPIN_UNLOCK_FAILED
@@ -1235,6 +1236,132 @@ class OnboardingViewModelTest {
         v.ownerPinUnlocked(PinReveal.Show)
         v.finish()
         assertFalse(v.holdsOwnerPinGrant)
+    }
+
+    // ── A terminal already paired keeps the PIN it knows (cross-repo review I2) ──
+
+    /** A re-run for a shop whose terminal already holds the pairing key "tid-A" and the PIN 482915. */
+    private fun TestScope.atOwnerPinForAPairedTerminalWithAPin(): OnboardingViewModel {
+        store.savePairingTokenId("tid-A")
+        assertTrue(ownerPin.setPin("482915"))
+        ports.tokenId = "tid-B"
+        return atOwnerPin()
+    }
+
+    @Test fun aPairedTerminalWithAPinIsOfferedOnlyKeepIt() = runTest {
+        val v = atOwnerPinForAPairedTerminalWithAPin()
+        assertTrue(v.state.value.ownerPinExists)
+        assertTrue(v.state.value.ownerPinChangeInSettings)
+    }
+
+    @Test fun aPairedTerminalsPinIsNotReplacedWithoutAnUnlock() = runTest {
+        val v = atOwnerPinForAPairedTerminalWithAPin()
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(OPIN_CHANGE_IN_SETTINGS, v.state.value.ownerPinError)
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertTrue(ports.minted.isEmpty())
+    }
+
+    @Test fun aPairedTerminalsPinIsNotReplacedEvenAfterAnUnlock() = runTest {
+        val v = atOwnerPinForAPairedTerminalWithAPin()
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(OPIN_CHANGE_IN_SETTINGS, v.state.value.ownerPinError)
+        assertTrue(v.state.value.ownerPinLocked)
+        assertEquals(WizardStep.OWNER_PIN, v.state.value.step)
+        assertTrue(ports.minted.isEmpty())
+        assertEquals("tid-A", store.pairingTokenId())
+    }
+
+    @Test fun aTerminalLinkAloneCountsAsPaired() = runTest {
+        store.saveLink(TerminalLink("T", "tok", "1.0"))
+        assertTrue(ownerPin.setPin("482915"))
+        val v = atOwnerPin()
+        assertTrue(v.state.value.ownerPinChangeInSettings)
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(OPIN_CHANGE_IN_SETTINGS, v.state.value.ownerPinError)
+    }
+
+    @Test fun aPairedTerminalCanKeepItsPinAndGetTheCode() = runTest {
+        val v = atOwnerPinForAPairedTerminalWithAPin()
+        v.keepOwnerPin()
+        advanceUntilIdle()
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+        assertNotNull(v.state.value.qr)
+        assertEquals("tid-B", store.pairingTokenId())
+        assertEquals("482915", ownerPin.pin())
+    }
+
+    @Test fun withoutAPairedTerminalAPinCanStillBeChangedAfterTheUnlock() = runTest {
+        ownerPin.setPin("482915")
+        val v = atOwnerPin()
+        assertFalse(v.state.value.ownerPinChangeInSettings)
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+    }
+
+    @Test fun thisRunsOwnCodeDoesNotCountAsAPairedTerminal() = runTest {
+        // A first set-up reaches the code (its own key is now saved), then goes back: no terminal holds that key yet.
+        val v = atOwnerPin()
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertEquals("tid-1", store.pairingTokenId())
+        v.back()
+        v.editWifi("Shop WiFi", SECRET_PASS)
+        v.submitWifi()
+        assertFalse(v.state.value.ownerPinChangeInSettings)
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+    }
+
+    @Test fun aPairedTerminalWithoutAPinStillSetsOneThroughWifi() = runTest {
+        store.savePairingTokenId("tid-A")
+        val v = atOwnerPin()
+        assertFalse(v.state.value.ownerPinChangeInSettings)
+        v.submitOwnerPin("482915", "482915")
+        advanceUntilIdle()
+        assertEquals("482915", ownerPin.pin())
+        assertEquals(WizardStep.PAIR, v.state.value.step)
+    }
+
+    @Test fun aDamagedValueOfAPairedTerminalIsRepairedAndEndsDoneWithoutACode() = runTest {
+        store.savePairingTokenId("tid-A")
+        opinBlobs.map["opin_state"] = "garbage"
+        val v = atOwnerPin()
+        assertFalse(v.state.value.ownerPinChangeInSettings)
+        v.ownerPinUnlocked(PinReveal.Show)
+        v.submitOwnerPin("739162", "739162")
+        advanceUntilIdle()
+        assertEquals("739162", ownerPin.pin())
+        assertEquals(WizardStep.DONE, v.state.value.step)
+        assertEquals("PIN saved. The terminal will pick it up within a minute.", v.state.value.doneNote)
+        assertTrue(ports.minted.isEmpty())
+        assertEquals("tid-A", store.pairingTokenId())
+    }
+
+    @Test fun abandoningARerunAfterTheCodeWasShownRestoresTheTerminalsKey() = runTest {
+        // The code was shown (the saved id swapped to this run's key), then the owner went back and left.
+        val v = atOwnerPinForAPairedTerminalWithAPin()
+        v.keepOwnerPin()
+        advanceUntilIdle()
+        assertEquals("tid-B", store.pairingTokenId())
+        assertTrue(v.back())
+        v.finish()
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(listOf("tid-B"), ports.revoked)
     }
 
     @Test fun backDuringASaveStaysWhereBackWent() = runTest {

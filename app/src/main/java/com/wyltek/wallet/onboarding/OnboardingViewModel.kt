@@ -23,6 +23,7 @@ import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.TerminalLink
 import com.wyltek.wallet.feedback.WizardTokenRef
 import com.wyltek.wallet.feedback.profileValid
+import com.wyltek.wallet.ownerpin.OPIN_CHANGE_IN_SETTINGS
 import com.wyltek.wallet.ownerpin.OPIN_NEEDS_UNLOCK
 import com.wyltek.wallet.ownerpin.OPIN_SAVED_FOR_TERMINAL
 import com.wyltek.wallet.ownerpin.OPIN_SAVE_FAILED
@@ -107,6 +108,11 @@ data class OnboardingUiState(
     val ownerPinError: String? = null,
     /** A PIN (or a value that cannot be read) is stored: replacing it needs the phone's unlock first. */
     val ownerPinLocked: Boolean = false,
+    /**
+     * A terminal is already paired and a whole PIN is held: the step offers only "Keep it" (cross-repo review I2). Showing a
+     * new code retires the terminal's key, so a PIN changed here would never reach it while it still asks for the old one.
+     */
+    val ownerPinChangeInSettings: Boolean = false,
     val qr: PairingQr? = null,
     /** False when the combined code is too long for the terminal's scanner ([combinedCodeOffered]): split mode only. */
     val combinedOffered: Boolean = true,
@@ -288,12 +294,18 @@ class OnboardingViewModel(
     private var ownerPinGrant = false
     /** The wizard resumed on the PIN step for a shop already linked to a terminal: saving the PIN finishes it. */
     private var ownerPinOnlyRun = false
+    /**
+     * A terminal was paired before this run (a saved link or pairing key id), read once at [start]: this run's own code
+     * does not count, since no terminal holds its key until the hello, which ends the run.
+     */
+    private var terminalPaired = false
 
     /** Called once per wizard; later calls are ignored. */
     fun start(entry: WizardEntry, activeAccount: WalletAccount?, accounts: List<WalletAccount>, merchantPhrasePending: Boolean) {
         if (startedOnce) return
         startedOnce = true
         val saved = store.profile()
+        terminalPaired = store.link() != null || store.pairingTokenId() != null
         eligible = chooseMerchantAccount(accounts, activeAccount, saved?.ckb_address)
         val address = eligible?.addresses?.first()?.bech32m
         val step = resumeStep(
@@ -320,6 +332,7 @@ class OnboardingViewModel(
             step = if (entry == WizardEntry.AUTO) WizardStep.WELCOME else resumeTarget,
             ownerPinExists = ownerPinHeld(),
             ownerPinLocked = ownerPinStored(),
+            ownerPinChangeInSettings = ownerPinChangeInSettings(),
             entry = entry,
             accountNote = note,
             address = address,
@@ -464,11 +477,18 @@ class OnboardingViewModel(
         true
     }
 
+    /**
+     * The paired terminal asks for the PIN it holds before it can scan a new code, and showing that code retires its
+     * key, so a PIN changed here would strand it: only the Terminal PIN screen changes it (the terminal follows by
+     * check-in). A Damaged or absent value is still set here.
+     */
+    private fun ownerPinChangeInSettings(): Boolean = terminalPaired && ownerPinHeld()
+
     private fun enterOwnerPin() {
         ownerPinGrant = false
         _state.update {
             it.copy(step = WizardStep.OWNER_PIN, ownerPinExists = ownerPinHeld(), ownerPinLocked = ownerPinStored(),
-                ownerPinError = null, error = null)
+                ownerPinChangeInSettings = ownerPinChangeInSettings(), ownerPinError = null, error = null)
         }
     }
 
@@ -501,8 +521,17 @@ class OnboardingViewModel(
             _state.update { it.copy(ownerPinError = problem) }
             return
         }
+        // Refused even with the unlock: the UI not offering it is not enough (cross-repo review I2).
+        if (ownerPinChangeInSettings()) {
+            ownerPinGrant = false
+            _state.update {
+                it.copy(ownerPinLocked = true, ownerPinChangeInSettings = true, ownerPinError = OPIN_CHANGE_IN_SETTINGS)
+            }
+            return
+        }
         // Only a first PIN goes through without the unlock; a stored or unreadable value is never overwritten blind.
-        if (!ownerPinGrant && ownerPinStored()) {
+        val replacing = ownerPinStored()
+        if (!ownerPinGrant && replacing) {
             _state.update { it.copy(ownerPinLocked = true, ownerPinError = OPIN_NEEDS_UNLOCK) }
             return
         }
@@ -524,7 +553,8 @@ class OnboardingViewModel(
             _state.update { it.copy(busy = false, ownerPinExists = true, ownerPinLocked = true) }
             // Back was pressed while saving: stay where Back went.
             if (_state.value.step != WizardStep.OWNER_PIN) return@launch
-            if (ownerPinOnlyRun) {
+            // A repaired value reaches a paired terminal by its check-in; a new code would retire the key it uses.
+            if (ownerPinOnlyRun || (terminalPaired && replacing)) {
                 _state.update { it.copy(step = WizardStep.DONE, doneNote = OPIN_SAVED_FOR_TERMINAL, error = null) }
                 return@launch
             }
@@ -636,7 +666,8 @@ class OnboardingViewModel(
         if (!ownerPinHeld()) {
             ownerPinGrant = false
             _state.update {
-                it.copy(step = WizardStep.OWNER_PIN, busy = false, ownerPinExists = false, ownerPinLocked = ownerPinStored(), ownerPinError = null)
+                it.copy(step = WizardStep.OWNER_PIN, busy = false, ownerPinExists = false, ownerPinLocked = ownerPinStored(),
+                    ownerPinChangeInSettings = false, ownerPinError = null)
             }
             return
         }
