@@ -1,0 +1,163 @@
+package com.wyltek.wallet.ownerpin
+
+import com.wyltek.wallet.feedback.KeyValueBlobs
+import java.security.SecureRandom
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+private class MemKv : KeyValueBlobs {
+    val m = mutableMapOf<String, String>()
+    var failStores = false
+    override fun load(key: String) = m[key]
+    override fun store(key: String, value: String) { if (failStores) throw IllegalStateException("disk"); m[key] = value }
+    override fun delete(key: String) { m.remove(key) }
+}
+
+class OwnerPinStoreTest {
+    private val kv = MemKv()
+    private val rnd = SecureRandom()
+    private fun store(random: (Int) -> ByteArray = { n -> ByteArray(n).also(rnd::nextBytes) }) = OwnerPinStore(kv, random)
+    private val fixedSalt = { n: Int -> ByteArray(n) { it.toByte() } }
+
+    @Test fun emptyStore() {
+        val s = store()
+        assertFalse(s.hasPin()); assertNull(s.pin()); assertNull(s.announced()); assertNull(s.record())
+        assertEquals(OwnerPinStatus.NotSet, s.status("tok"))
+        assertEquals(OwnerPinStatus.NotSet, s.status(null))
+    }
+
+    @Test fun setPinWritesPinRecordAndId() {
+        val s = store(fixedSalt)
+        assertTrue(s.setPin("482915"))
+        assertTrue(s.hasPin()); assertEquals("482915", s.pin())
+        assertEquals("4eb62e1a696d8fb8", s.announced())
+        assertEquals(OwnerPinRecord.BYTES, s.record()!!.size)
+        assertEquals(s.announced(), OwnerPinRecord.idOf(s.record()!!))
+    }
+
+    @Test fun setPinRefusesBadPinsAndWritesNothing() {
+        val s = store()
+        for (p in listOf("48291", "4829150", "48291a", "", "000000", "123456", "654321", "777777")) {
+            assertFalse(p, s.setPin(p))
+        }
+        assertTrue(kv.m.isEmpty())
+        assertFalse(s.hasPin())
+    }
+
+    @Test fun refusedPinKeepsTheOldOne() {
+        val s = store(); s.setPin("482915"); val id = s.announced()
+        assertFalse(s.setPin("111111"))
+        assertEquals("482915", s.pin()); assertEquals(id, s.announced())
+    }
+
+    @Test fun samePinTwiceGivesDifferentSaltsAndIds() {
+        val s = store()
+        s.setPin("482915"); val r1 = s.record()!!; val id1 = s.announced()
+        s.setPin("482915"); val r2 = s.record()!!; val id2 = s.announced()
+        assertNotEquals(r1.copyOfRange(16, 32).toList(), r2.copyOfRange(16, 32).toList())
+        assertNotEquals(id1, id2)
+    }
+
+    @Test fun failedWriteThrowsAndNeverReportsSet() {
+        val s = store()
+        kv.failStores = true
+        try { s.setPin("482915"); fail("should throw") } catch (_: IllegalStateException) {}
+        kv.failStores = false
+        assertFalse(s.hasPin()); assertNull(s.announced())
+    }
+
+    @Test fun halfWrittenStateReadsAsNoPin() {
+        val s = store(); s.setPin("482915")
+        // A torn write that lost the record: the PIN must not read as set.
+        kv.m.keys.filter { it.contains("record") }.forEach { kv.m.remove(it) }
+        assertFalse(s.hasPin()); assertNull(s.announced()); assertNull(s.record())
+        assertEquals(OwnerPinStatus.NotSet, s.status("tok"))
+    }
+
+    @Test fun noTokenIsNotOnTerminal() {
+        val s = store(); s.setPin("482915")
+        assertEquals(OwnerPinStatus.NotOnTerminal, s.status(null))
+    }
+
+    @Test fun waitingUntilTerminalReportsAnnouncedId() {
+        val s = store(); s.setPin("482915")
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        s.terminalReported("0000000000000000", "tok", 100)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        s.terminalReported("none", "tok", 101)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        s.terminalReported(s.announced(), "tok", 102)
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+    }
+
+    @Test fun sinceDoesNotMoveOnLaterCheckIns() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 102)
+        s.terminalReported(s.announced(), "tok", 500)
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+    }
+
+    @Test fun tokenChangedDropsToWaiting() { // Review Focus 5
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tokA", 102)
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tokA"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokB"))
+        // The new token reporting starts a fresh since, and the old token's report is gone.
+        s.terminalReported(s.announced(), "tokB", 900)
+        assertEquals(OwnerPinStatus.OnTerminal(900), s.status("tokB"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokA"))
+    }
+
+    @Test fun reportUnderDifferentTokenClearsTheOldReport() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tokA", 102)
+        s.terminalReported("0000000000000000", "tokB", 200)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokA"))
+        assertEquals(OwnerPinStatus.Waiting, s.status("tokB"))
+    }
+
+    @Test fun noneOrMalformedHeldClearsTheReport() {
+        val s = store(); s.setPin("482915")
+        for (bad in listOf("none", "XYZ", "ABCDEF0123456789", "4eb62e1a696d8fb")) {
+            s.terminalReported(s.announced(), "tok", 102)
+            assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+            s.terminalReported(bad, "tok", 103)
+            assertEquals(bad, OwnerPinStatus.Waiting, s.status("tok"))
+        }
+    }
+
+    @Test fun absentHeaderDoesNothing() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 102)
+        s.terminalReported(null, "tok", 200)
+        assertEquals(OwnerPinStatus.OnTerminal(102), s.status("tok"))
+    }
+
+    @Test fun reportWithoutPinRecordsNothing() {
+        val s = store()
+        s.terminalReported("4eb62e1a696d8fb8", "tok", 1)
+        assertTrue(kv.m.isEmpty())
+    }
+
+    @Test fun setPinClearsTheReport() {
+        val s = store(); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 102)
+        s.setPin("482915")
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+        // Even if the terminal re-reports the OLD id, it is not the new announced id.
+        s.terminalReported("4eb62e1a696d8fb8", "tok", 300)
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+    }
+
+    @Test fun setPinClearsTheReportEvenWhenTheIdComesBackTheSame() {
+        val s = store(fixedSalt); s.setPin("482915")
+        s.terminalReported(s.announced(), "tok", 102)
+        s.setPin("482915") // same salt: same record and id, but the terminal has not fetched it
+        assertEquals(OwnerPinStatus.Waiting, s.status("tok"))
+    }
+}
