@@ -2,7 +2,6 @@ package com.wyltek.wallet.ownerpin
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -37,6 +36,5 @@ class OwnerPinRecordTest {
         for (p in listOf("000000", "777777", "123456", "654321")) assertEquals(p, PinRule.TooSimple, checkOwnerPin(p))
         // Arabic-Indic digits are digits to Unicode but not to the terminal's keypad.
         assertEquals(PinRule.NotSixDigits, checkOwnerPin("٤٨٢٩١٥"))
-        assertTrue(hex(OwnerPinRecord.encode("482915", salt)).isNotEmpty())
     }
 }

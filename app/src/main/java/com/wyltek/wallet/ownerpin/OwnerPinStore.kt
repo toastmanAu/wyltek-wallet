@@ -9,11 +9,10 @@ sealed interface OwnerPinStatus {
     data object NotOnTerminal : OwnerPinStatus
 }
 
-private const val KEY_PIN = "opin_pin"
-private const val KEY_RECORD = "opin_record"
-private const val KEY_ANNOUNCED = "opin_announced"
-private const val KEY_SINCE = "opin_since"
-private const val KEY_SINCE_FOR = "opin_since_for"
+/** PIN and record as ONE value, "<6 digits>|<120 hex>", so a single write changes both or neither. */
+private const val KEY_STATE = "opin_state"
+/** "<since>|<held id>|<token id>" as one value, for the same reason. */
+private const val KEY_REPORT = "opin_report"
 private val ID_RE = Regex("[0-9a-f]{16}")
 
 /**
@@ -22,31 +21,29 @@ private val ID_RE = Regex("[0-9a-f]{16}")
  */
 class OwnerPinStore(private val kv: KeyValueBlobs, private val random: (Int) -> ByteArray) {
 
-    /** True only when the PIN, its record and its id are all present (a torn write reads as no PIN). */
+    /** True only when the stored state is whole (valid PIN, 60-byte record). */
     @Synchronized
-    fun hasPin(): Boolean = pinOrNull() != null
+    fun hasPin(): Boolean = state() != null
 
     /** For display behind the unlock prompt. */
     @Synchronized
-    fun pin(): String? = pinOrNull()
+    fun pin(): String? = state()?.first
 
-    /** Id of the announced record, or null (no header is sent then). */
+    /** Id of the announced record (derived from the record), or null (no header is sent then). */
     @Synchronized
-    fun announced(): String? = if (pinOrNull() != null) kv.load(KEY_ANNOUNCED) else null
+    fun announced(): String? = state()?.second?.let { OwnerPinRecord.idOf(it) }
 
     @Synchronized
-    fun record(): ByteArray? = if (pinOrNull() != null) recordOrNull() else null
+    fun record(): ByteArray? = state()?.second
 
     /** False when [pin] breaks the rules (nothing written). Fresh salt every time, so the id changes too. */
     @Synchronized
     fun setPin(pin: String): Boolean {
         if (checkOwnerPin(pin) != PinRule.Ok) return false
         val record = OwnerPinRecord.encode(pin, random(16))
-        // The id goes last: until it lands, hasPin() stays false for a first PIN and the old id for a change.
-        kv.store(KEY_RECORD, hex(record))
-        kv.store(KEY_PIN, pin)
-        kv.store(KEY_ANNOUNCED, OwnerPinRecord.idOf(record))
+        // Report first: if the state write then fails the old PIN stays, and a lost report only reads as Waiting.
         clearReport()
+        kv.storeDurably(KEY_STATE, "$pin|${hex(record)}")
         return true
     }
 
@@ -54,42 +51,41 @@ class OwnerPinStore(private val kv: KeyValueBlobs, private val random: (Int) -> 
     @Synchronized
     fun terminalReported(held: String?, tokenId: String, nowUnix: Long) {
         if (held == null) return
-        val announced = announced()
-        if (announced == null) return
+        val announced = announced() ?: return
         if (!ID_RE.matches(held) || held != announced) { clearReport(); return }
-        val key = "$held|$tokenId"
         // Same id under the same token again: the first time it became true stays.
-        if (kv.load(KEY_SINCE_FOR) == key && kv.load(KEY_SINCE) != null) return
-        clearReport()
-        kv.store(KEY_SINCE, nowUnix.toString())
-        kv.store(KEY_SINCE_FOR, key)
+        val current = report()
+        if (current != null && current.second == held && current.third == tokenId) return
+        kv.store(KEY_REPORT, "$nowUnix|$held|$tokenId")
     }
 
     @Synchronized
     fun status(currentTokenId: String?): OwnerPinStatus {
         val announced = announced() ?: return OwnerPinStatus.NotSet
         if (currentTokenId == null) return OwnerPinStatus.NotOnTerminal
-        if (kv.load(KEY_SINCE_FOR) != "$announced|$currentTokenId") return OwnerPinStatus.Waiting
-        val since = kv.load(KEY_SINCE)?.toLongOrNull() ?: return OwnerPinStatus.Waiting
+        val (since, held, token) = report() ?: return OwnerPinStatus.Waiting
+        if (held != announced || token != currentTokenId) return OwnerPinStatus.Waiting
         return OwnerPinStatus.OnTerminal(since)
     }
 
-    private fun pinOrNull(): String? {
-        val pin = kv.load(KEY_PIN) ?: return null
-        if (kv.load(KEY_ANNOUNCED) == null || recordOrNull() == null) return null
-        return pin
+    /** The PIN and its record, only when the stored value is whole. */
+    private fun state(): Pair<String, ByteArray>? {
+        val v = kv.load(KEY_STATE) ?: return null
+        val parts = v.split('|')
+        if (parts.size != 2 || checkOwnerPin(parts[0]) != PinRule.Ok) return null
+        val h = parts[1]
+        if (h.length != OwnerPinRecord.BYTES * 2 || !h.all { it in '0'..'9' || it in 'a'..'f' }) return null
+        val rec = ByteArray(OwnerPinRecord.BYTES) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        return parts[0] to rec
     }
 
-    private fun recordOrNull(): ByteArray? {
-        val h = kv.load(KEY_RECORD) ?: return null
-        if (h.length != OwnerPinRecord.BYTES * 2) return null
-        return try { ByteArray(OwnerPinRecord.BYTES) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }
-        catch (_: NumberFormatException) { null }
+    private fun report(): Triple<Long, String, String>? {
+        val parts = (kv.load(KEY_REPORT) ?: return null).split('|', limit = 3)
+        if (parts.size != 3) return null
+        return Triple(parts[0].toLongOrNull() ?: return null, parts[1], parts[2])
     }
 
-    private fun clearReport() {
-        for (k in listOf(KEY_SINCE, KEY_SINCE_FOR)) kv.delete(k)
-    }
+    private fun clearReport() { kv.delete(KEY_REPORT) }
 
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 }

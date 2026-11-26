@@ -33,6 +33,11 @@ interface KeyValueBlobs {
     fun load(key: String): String?
     fun store(key: String, value: String)
     fun delete(key: String)
+    /**
+     * Stores and only returns once the value is durable; throws when it could not be written. The default
+     * delegates to [store], so a fake that does not override it behaves exactly as [store] does in tests.
+     */
+    fun storeDurably(key: String, value: String) = store(key, value)
 }
 
 /**
@@ -51,6 +56,9 @@ class SecureKeyValueBlobs(context: Context) : KeyValueBlobs {
     override fun load(key: String): String? = prefs.getString(key, null)
     override fun store(key: String, value: String) { prefs.edit().putString(key, value).apply() }
     override fun delete(key: String) { prefs.edit().remove(key).apply() }
+    override fun storeDurably(key: String, value: String) {
+        if (!prefs.edit().putString(key, value).commit()) throw IllegalStateException("secure store write failed")
+    }
 }
 
 private val blobJson: Json = Json { ignoreUnknownKeys = true }

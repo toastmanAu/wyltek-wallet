@@ -12,9 +12,16 @@ import org.junit.Test
 
 private class MemKv : KeyValueBlobs {
     val m = mutableMapOf<String, String>()
-    var failStores = false
+    var failDurable = false
+    /** Writes (any kind) allowed before every further write throws; -1 = unlimited. */
+    var writesLeft = -1
     override fun load(key: String) = m[key]
-    override fun store(key: String, value: String) { if (failStores) throw IllegalStateException("disk"); m[key] = value }
+    private fun spend() { if (writesLeft == 0) throw IllegalStateException("disk"); if (writesLeft > 0) writesLeft-- }
+    override fun store(key: String, value: String) { spend(); m[key] = value }
+    override fun storeDurably(key: String, value: String) {
+        if (failDurable) throw IllegalStateException("disk")
+        store(key, value)
+    }
     override fun delete(key: String) { m.remove(key) }
 }
 
@@ -59,24 +66,46 @@ class OwnerPinStoreTest {
         val s = store()
         s.setPin("482915"); val r1 = s.record()!!; val id1 = s.announced()
         s.setPin("482915"); val r2 = s.record()!!; val id2 = s.announced()
-        assertNotEquals(r1.copyOfRange(16, 32).toList(), r2.copyOfRange(16, 32).toList())
+        assertNotEquals(r1.copyOfRange(12, 28).toList(), r2.copyOfRange(12, 28).toList())
         assertNotEquals(id1, id2)
     }
 
-    @Test fun failedWriteThrowsAndNeverReportsSet() {
+    @Test fun failedDurableWriteThrowsAndNeverReportsSet() {
         val s = store()
-        kv.failStores = true
+        kv.failDurable = true // a plain store() would not fail: setPin must use the durable write
         try { s.setPin("482915"); fail("should throw") } catch (_: IllegalStateException) {}
-        kv.failStores = false
+        kv.failDurable = false
         assertFalse(s.hasPin()); assertNull(s.announced())
     }
 
-    @Test fun halfWrittenStateReadsAsNoPin() {
+    @Test fun failedChangeLeavesOldPinRecordAndIdAgreeing() {
+        for (left in 0..3) {
+            kv.m.clear(); kv.writesLeft = -1
+            val s = store(); s.setPin("482915")
+            s.terminalReported(s.announced(), "tok", 5)
+            val pin = s.pin(); val rec = s.record()!!.toList(); val id = s.announced()
+            kv.writesLeft = left
+            try { s.setPin("593721") } catch (_: IllegalStateException) {}
+            kv.writesLeft = -1
+            val newState = s.pin() == "593721"
+            if (newState) { // the write landed: all three read the new PIN together
+                assertEquals(OwnerPinRecord.idOf(s.record()!!), s.announced())
+                assertNotEquals(id, s.announced())
+            } else {
+                assertEquals("left=$left", pin, s.pin()); assertEquals(rec, s.record()!!.toList()); assertEquals(id, s.announced())
+            }
+        }
+    }
+
+    @Test fun tornOrCorruptStateReadsAsNoPin() {
         val s = store(); s.setPin("482915")
-        // A torn write that lost the record: the PIN must not read as set.
-        kv.m.keys.filter { it.contains("record") }.forEach { kv.m.remove(it) }
-        assertFalse(s.hasPin()); assertNull(s.announced()); assertNull(s.record())
-        assertEquals(OwnerPinStatus.NotSet, s.status("tok"))
+        val good = kv.m["opin_state"]!!
+        for (bad in listOf(good.dropLast(2), good + "00", good.replace("|", ""), "482915", "111111|" + good.substringAfter('|'),
+                good.substring(0, 20) + "zz" + good.substring(22))) {
+            kv.m["opin_state"] = bad
+            assertFalse(bad, s.hasPin()); assertNull(s.pin()); assertNull(s.record()); assertNull(s.announced())
+            assertEquals(OwnerPinStatus.NotSet, s.status("tok"))
+        }
     }
 
     @Test fun noTokenIsNotOnTerminal() {
