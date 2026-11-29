@@ -199,6 +199,13 @@ fun AppNavigation(
                 MessagesScreen(viewModel = viewModel)
             }
             composable(Screen.Settings.route) {
+                val appContext = LocalContext.current.applicationContext
+                // Read off the main thread (the first use builds the encrypted store); unknown counts as "set".
+                val terminalPinMissing by produceState(false) {
+                    value = withContext(Dispatchers.IO) {
+                        try { !(appContext as WyltekWalletApp).ownerPinStore.hasPin() } catch (_: Exception) { false }
+                    }
+                }
                 SettingsScreen(
                     onSkins = { navController.navigate(Screen.Skins.route) },
                     onPasskeys = { navController.navigate(Screen.PasskeySettings.route) },
@@ -209,6 +216,9 @@ fun AppNavigation(
                     onPrepaid = { navController.navigate(Screen.Prepaid.route) },
                     onFeedback = { navController.navigate(Screen.Feedback.route) },
                     onSetupTerminal = { navController.navigate(Screen.Onboarding.route) },
+                    onTerminalPin = { navController.navigate(Screen.TerminalPin.route) },
+                    onTerminalLogo = { navController.navigate(Screen.TerminalLogo.route) },
+                    terminalPinMissing = terminalPinMissing,
                     viewModel = viewModel
                 )
             }
@@ -231,12 +241,6 @@ fun AppNavigation(
             }
             composable(Screen.Feedback.route) {
                 val appContext = LocalContext.current.applicationContext
-                // Read off the main thread (the first use builds the encrypted store); unknown counts as "set".
-                val terminalPinMissing by produceState(false) {
-                    value = withContext(Dispatchers.IO) {
-                        try { !(appContext as WyltekWalletApp).ownerPinStore.hasPin() } catch (_: Exception) { false }
-                    }
-                }
                 val feedbackViewModel: FeedbackViewModel = viewModel(
                     factory = viewModelFactory {
                         initializer {
@@ -250,10 +254,7 @@ fun AppNavigation(
                 )
                 FeedbackScreen(
                     onBack = { navController.popBackStack() },
-                    viewModel = feedbackViewModel,
-                    onTerminalLogo = { navController.navigate(Screen.TerminalLogo.route) },
-                    onTerminalPin = { navController.navigate(Screen.TerminalPin.route) },
-                    terminalPinMissing = terminalPinMissing
+                    viewModel = feedbackViewModel
                 )
             }
             composable(Screen.TerminalLogo.route) {

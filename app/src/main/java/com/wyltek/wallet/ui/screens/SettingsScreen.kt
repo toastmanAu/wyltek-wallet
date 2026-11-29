@@ -26,6 +26,9 @@ fun SettingsScreen(
     onPrepaid: () -> Unit = {},
     onFeedback: () -> Unit = {},
     onSetupTerminal: () -> Unit = {},
+    onTerminalPin: () -> Unit = {},
+    onTerminalLogo: () -> Unit = {},
+    terminalPinMissing: Boolean = false,
     viewModel: WalletViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -148,6 +151,19 @@ fun SettingsScreen(
                     title = "Set up terminal",
                     subtitle = "Pair a Blackbox terminal, or change its Wi-Fi and shop details",
                     onClick = onSetupTerminal
+                )
+                SettingsItem(
+                    icon = Icons.Default.Lock,
+                    title = "Terminal PIN",
+                    subtitle = if (terminalPinMissing) "Set a PIN to protect the terminal's Settings"
+                    else "Show or change the PIN that opens the terminal's Settings",
+                    onClick = onTerminalPin
+                )
+                SettingsItem(
+                    icon = Icons.Default.Image,
+                    title = "Terminal logo",
+                    subtitle = "Your logo on the terminal's screen and receipts",
+                    onClick = onTerminalLogo
                 )
                 SettingsItem(
                     icon = Icons.Default.Feedback,
