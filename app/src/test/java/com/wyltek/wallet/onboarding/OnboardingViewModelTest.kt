@@ -262,6 +262,42 @@ class OnboardingViewModelTest {
         assertEquals("tid-A", store.pairingTokenId())
     }
 
+    // Bench 2026-12-15: one Back from the code screen hid the code but left the unused key as the only one served,
+    // so the paired terminal was refused (401) for 13 minutes, until the wizard was fully closed.
+    @Test fun backFromTheCodeScreenRestoresTheEarlierPairingIdAtOnce() = runTest {
+        store.savePairingTokenId("tid-A")
+        store.recordWizardToken(WizardTokenRef(ADDR, "tid-A"))
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertEquals("tid-B", store.pairingTokenId())
+        assertTrue(v.back())
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(emptyList<String>(), ports.revoked)   // the run's key is kept for a return to the code
+    }
+
+    @Test fun returningToTheCodeAfterBackServesTheRunsKeyAgain_andLeavingStillRestores() = runTest {
+        store.savePairingTokenId("tid-A")
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        v.back()
+        pair(v)
+        assertEquals("tid-B", store.pairingTokenId())
+        v.finish()
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(listOf("tid-B"), ports.revoked)
+    }
+
+    @Test fun backFromTheCodeScreenOnAFirstRunClearsThePairingId() = runTest {
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        assertEquals("tid-1", store.pairingTokenId())
+        v.back()
+        assertNull(store.pairingTokenId())
+    }
+
     @Test fun aLateRestoreNeverOverwritesANewerRunsPairingId() = runTest {
         val v = atWifiWithExistingWallet()
         pair(v)

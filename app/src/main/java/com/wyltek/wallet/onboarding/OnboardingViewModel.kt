@@ -593,12 +593,34 @@ class OnboardingViewModel(
             WizardStep.PAIR -> {
                 pairJob?.cancel()
                 helloJob?.cancel()
+                restorePairingIdOnBack()
                 _state.update {
                     it.copy(step = WizardStep.WIFI, qr = null, busy = false, error = null, splitQr = false, splitPage = 0)
                 }
                 true
             }
         }
+    }
+
+    /**
+     * Back from the code screen: the code is gone and nothing can scan it, so the terminal already paired is served
+     * again at once, not only when the wizard is closed (bench 2026-12-15). The run keeps its key; returning to the
+     * code swaps the id again. Done on the caller's thread so a quick return cannot save before this has restored.
+     */
+    private fun restorePairingIdOnBack() {
+        var own: String? = null
+        var prior: String? = null
+        synchronized(stateLock) {
+            if (!helloSeen && pairingIdReplaced) {
+                own = minted?.tokenId
+                prior = priorPairingId
+                pairingIdReplaced = false
+                priorPairingId = null
+            }
+        }
+        val id = own ?: return
+        try { store.restorePairingTokenIdIf(id, prior) }
+        catch (e: Exception) { log("pairing id not restored on back: ${e.javaClass.simpleName}") }
     }
 
     /** The wizard is closing: drop the pairing key, the codes and the Wi-Fi details. */
