@@ -731,11 +731,14 @@ class OnboardingViewModel(
         // The terminal routes answer only the token whose id is saved here; this replaces any earlier pairing.
         val saved = withContext(io) {
             try {
-                val first = !synchronized(stateLock) { pairingIdReplaced }
+                // The record as it stood before the write: a Back during a re-save restores and drops it, and this
+                // write then lands on top of that restore, so the record is put back below (second review, race R).
+                val (first, priorBefore) = synchronized(stateLock) { !pairingIdReplaced to priorPairingId }
                 val before = if (first) store.swapPairingTokenId(token.tokenId) else { store.savePairingTokenId(token.tokenId); null }
                 // One block: record the replaced id and see whether the wizard was left while the save ran.
                 val (wasLeft, wasBackedOut, prior) = synchronized(stateLock) {
                     if (first) { priorPairingId = before; pairingIdReplaced = true }
+                    else if (!pairingIdReplaced) { priorPairingId = priorBefore; pairingIdReplaced = true }
                     Triple(left, backedOut, priorPairingId)
                 }
                 // Left meanwhile: clearSecrets saw no saved id to restore, so put the earlier one back here.

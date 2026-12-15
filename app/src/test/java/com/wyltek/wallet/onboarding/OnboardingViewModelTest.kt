@@ -329,6 +329,27 @@ class OnboardingViewModelTest {
         assertEquals("tid-A", store.pairingTokenId())
     }
 
+    // Second review 2026-12-15 (race R): after a failed restore on Back, a Back that lands during the re-entry's save
+    // restored the earlier id and dropped the record; the save then landed and cleared the id altogether.
+    @Test fun backDuringAReentrySaveAfterAFailedRestoreKeepsTheEarlierId() = runTest {
+        store.savePairingTokenId("tid-A")
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        blobs.failStoreOf = "feedback.pairing_token_id"
+        v.back()
+        blobs.failStoreOf = null
+        assertEquals("tid-B", store.pairingTokenId())
+        blobs.duringStore = { key -> if (key == "feedback.pairing_token_id") { blobs.duringStore = null; v.back() } }
+        pair(v)
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        v.finish()
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(listOf("tid-B"), ports.revoked)
+    }
+
     @Test fun aLateRestoreNeverOverwritesANewerRunsPairingId() = runTest {
         val v = atWifiWithExistingWallet()
         pair(v)
