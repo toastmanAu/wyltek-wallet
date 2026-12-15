@@ -280,6 +280,8 @@ class OnboardingViewModel(
     /** The saved pairing id before this run replaced it (null = there was none), and whether this run saved one. */
     private var priorPairingId: String? = null
     private var pairingIdReplaced = false
+    /** Back left the code screen and the code has not been shown again; guarded by [stateLock]. */
+    private var backedOut = false
     private val retireLock = Mutex()
     private val retireScope = CoroutineScope(SupervisorJob() + io)
     private var helloBaselineTaken = false
@@ -611,16 +613,18 @@ class OnboardingViewModel(
         var own: String? = null
         var prior: String? = null
         synchronized(stateLock) {
-            if (!helloSeen && pairingIdReplaced) {
-                own = minted?.tokenId
-                prior = priorPairingId
-                pairingIdReplaced = false
-                priorPairingId = null
-            }
+            // A save still in flight has not set pairingIdReplaced yet: it sees this flag and restores itself.
+            backedOut = true
+            if (!helloSeen && pairingIdReplaced) { own = minted?.tokenId; prior = priorPairingId }
         }
         val id = own ?: return
         try { store.restorePairingTokenIdIf(id, prior) }
-        catch (e: Exception) { log("pairing id not restored on back: ${e.javaClass.simpleName}") }
+        catch (e: Exception) {
+            // The record of what to restore is kept, so leaving the wizard tries again.
+            log("pairing id not restored on back: ${e.javaClass.simpleName}")
+            return
+        }
+        synchronized(stateLock) { pairingIdReplaced = false; priorPairingId = null }
     }
 
     /** The wizard is closing: drop the pairing key, the codes and the Wi-Fi details. */
@@ -668,6 +672,7 @@ class OnboardingViewModel(
         val previous = pairJob
         pairJob = runScope.launch {
             previous?.join()
+            synchronized(stateLock) { backedOut = false }
             preparePair()
         }
     }
@@ -729,12 +734,18 @@ class OnboardingViewModel(
                 val first = !synchronized(stateLock) { pairingIdReplaced }
                 val before = if (first) store.swapPairingTokenId(token.tokenId) else { store.savePairingTokenId(token.tokenId); null }
                 // One block: record the replaced id and see whether the wizard was left while the save ran.
-                val (wasLeft, prior) = synchronized(stateLock) {
+                val (wasLeft, wasBackedOut, prior) = synchronized(stateLock) {
                     if (first) { priorPairingId = before; pairingIdReplaced = true }
-                    left to priorPairingId
+                    Triple(left, backedOut, priorPairingId)
                 }
                 // Left meanwhile: clearSecrets saw no saved id to restore, so put the earlier one back here.
                 if (wasLeft) store.restorePairingTokenIdIf(token.tokenId, prior)
+                // Back meanwhile: restorePairingIdOnBack saw nothing to restore either. The record is dropped only
+                // once the earlier id is back; if this throws it stays for the wizard's close to retry.
+                else if (wasBackedOut) {
+                    store.restorePairingTokenIdIf(token.tokenId, prior)
+                    synchronized(stateLock) { pairingIdReplaced = false; priorPairingId = null }
+                }
                 true
             } catch (e: Exception) { false }
         }

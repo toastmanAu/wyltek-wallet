@@ -298,6 +298,37 @@ class OnboardingViewModelTest {
         assertNull(store.pairingTokenId())
     }
 
+    // Security review 2026-12-15: a Back landing while the id save is in flight must still restore.
+    @Test fun backWhileThePairingIdSwapIsInFlightStillRestoresIt() = runTest {
+        store.savePairingTokenId("tid-A")
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        blobs.duringStore = { key -> if (key == "feedback.pairing_token_id" && blobs.map[key] == "tid-A") { blobs.duringStore = null; v.back() } }
+        pair(v)
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(emptyList<String>(), ports.revoked)
+        v.finish()
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+        assertEquals(listOf("tid-B"), ports.revoked)
+    }
+
+    // Security review 2026-12-15: a restore that fails on Back must be tried again when the wizard is left.
+    @Test fun aFailedRestoreOnBackIsRetriedWhenTheWizardIsLeft() = runTest {
+        store.savePairingTokenId("tid-A")
+        ports.tokenId = "tid-B"
+        val v = atWifiWithExistingWallet()
+        pair(v)
+        blobs.failStoreOf = "feedback.pairing_token_id"
+        v.back()
+        assertEquals("tid-B", store.pairingTokenId())
+        blobs.failStoreOf = null
+        v.finish()
+        advanceUntilIdle()
+        assertEquals("tid-A", store.pairingTokenId())
+    }
+
     @Test fun aLateRestoreNeverOverwritesANewerRunsPairingId() = runTest {
         val v = atWifiWithExistingWallet()
         pair(v)
