@@ -61,7 +61,6 @@ object LogoBlob {
      * (higher = more black) and [invert] swaps black and white, in every style.
      *  - THRESHOLD: grey = (77 R + 150 G + 29 B) shr 8, black when grey < threshold.
      *  - SOLID: black when the pixel is not paper, whatever its colour: min(R, G, B) < solidCut(threshold).
-     *  - SHADED: the grey is shifted by the slider and turned into dots by Floyd-Steinberg error diffusion.
      */
     fun printRows(
         argb: IntArray, w: Int, h: Int, threshold: Int, invert: Boolean, style: PrintStyle = PrintStyle.THRESHOLD,
@@ -93,27 +92,6 @@ object LogoBlob {
             PrintStyle.SOLID -> {
                 val cut = solidCut(threshold)
                 for (y in 0 until h) for (x in 0 until w) if ((minCh[y * w + x] < cut) != invert) mark(x, y)
-            }
-            PrintStyle.SHADED -> {
-                // Sixteenths of a grey level, so the 7/3/5/1 split loses nothing.
-                val cur = IntArray(w + 2)
-                val next = IntArray(w + 2)
-                for (y in 0 until h) {
-                    for (x in 0 until w) {
-                        var v = (grey[y * w + x] + 128 - threshold).coerceIn(0, 255)
-                        if (invert) v = 255 - v
-                        val old = v * 16 + cur[x + 1]
-                        val black = old < 128 * 16
-                        if (black) mark(x, y)
-                        val e = (old - if (black) 0 else 255 * 16) / 16
-                        cur[x + 2] += e * 7
-                        next[x] += e * 3
-                        next[x + 1] += e * 5
-                        next[x + 2] += e
-                    }
-                    next.copyInto(cur)
-                    next.fill(0)
-                }
             }
         }
         return out
@@ -172,8 +150,6 @@ enum class PrintStyle {
     SOLID,
     /** Dark prints, light does not: for a dark logo on a light background. */
     THRESHOLD,
-    /** Colours become patterns of dots, so lighter and darker areas stay distinct. */
-    SHADED,
 }
 
 /** Turns a finished blob back into ARGB pixels, for previews: what the terminal will show and print. */

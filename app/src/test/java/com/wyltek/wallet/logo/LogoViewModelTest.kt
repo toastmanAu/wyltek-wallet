@@ -198,9 +198,9 @@ class LogoViewModelTest {
             assertEquals(expected(style), LogoBlob.id(v.state.value.draft!!))
             LogoBlob.id(v.state.value.draft!!)
         }
-        assertEquals(3, seen.toSet().size)
+        assertEquals(2, seen.toSet().size)
         v.send(); advanceUntilIdle()
-        assertEquals(expected(PrintStyle.SHADED), LogoBlob.id(v.state.value.published!!))
+        assertEquals(expected(PrintStyle.values().last()), LogoBlob.id(v.state.value.published!!))
     }
 
     private fun blobOf(screenSrc: LogoImage.Scaled, printSrc: LogoImage.Scaled) = LogoBlob.id(LogoBlob.assemble(

@@ -78,7 +78,6 @@ private const val STATUS_POLL_MS = 5_000L
 private val PRINT_STYLES = listOf(
     Triple(PrintStyle.SOLID, "Solid", "Every coloured part prints black. Best for most logos."),
     Triple(PrintStyle.THRESHOLD, "Light / dark", "Dark parts print, light parts do not. For a dark logo on a light background."),
-    Triple(PrintStyle.SHADED, "Shaded", "Colours print as fine dots, so lighter and darker parts stay different."),
 )
 
 private fun argbBitmap(argb: IntArray, w: Int, h: Int): ImageBitmap =
