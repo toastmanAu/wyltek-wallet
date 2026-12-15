@@ -161,4 +161,77 @@ class LogoBlobTest {
         assertEquals(false, LogoBlob.isValid(ByteArray(0)))
         assertEquals(false, LogoBlob.isValid(ByteArray(10)))
     }
+
+    // --- print styles ---
+
+    private val yellow = 0xFFFFFF00.toInt()
+    private val paleBlue = 0xFF96C8FF.toInt()   // min channel 150
+    private val offWhite = 0xFFFAFAFA.toInt()   // JPEG-ish paper white
+
+    private fun dots(argb: Int, style: PrintStyle, threshold: Int = 128, invert: Boolean = false) =
+        LogoBlob.blackDots(LogoBlob.printRows(IntArray(20 * 10) { argb }, 20, 10, threshold, invert, style))
+
+    @Test fun `threshold style loses a bright colour and solid style prints it`() {
+        assertEquals(0, dots(yellow, PrintStyle.THRESHOLD))
+        assertEquals(200, dots(yellow, PrintStyle.SOLID))
+        assertEquals(200, dots(paleBlue, PrintStyle.SOLID))
+        assertEquals(200, dots(red, PrintStyle.SOLID))
+    }
+
+    @Test fun `solid style leaves white, off-white and transparent as paper`() {
+        assertEquals(0, dots(white, PrintStyle.SOLID))
+        assertEquals(0, dots(offWhite, PrintStyle.SOLID))
+        assertEquals(0, dots(0x00FF0000, PrintStyle.SOLID))
+        assertEquals(0, dots(offWhite, PrintStyle.SOLID, threshold = 224))
+    }
+
+    @Test fun `solid style slider decides how pale a colour still prints`() {
+        val pale = 0xFFD2E6FF.toInt()            // min channel 210
+        assertEquals(0, dots(pale, PrintStyle.SOLID, threshold = 128))
+        assertEquals(200, dots(pale, PrintStyle.SOLID, threshold = 224))
+        // A clearly coloured area prints at every slider position.
+        assertEquals(200, dots(paleBlue, PrintStyle.SOLID, threshold = 32))
+    }
+
+    @Test fun `solid style invert prints the background instead`() {
+        assertEquals(200, dots(white, PrintStyle.SOLID, invert = true))
+        assertEquals(0, dots(yellow, PrintStyle.SOLID, invert = true))
+    }
+
+    @Test fun `the default style is the threshold the shared vector was built with`() {
+        val src = IntArray(20 * 10) { if (it % 3 == 0) black else yellow }
+        assertEquals(
+            LogoBlob.printRows(src, 20, 10, 128, false).toList(),
+            LogoBlob.printRows(src, 20, 10, 128, false, PrintStyle.THRESHOLD).toList())
+    }
+
+    @Test fun `shaded style keeps white clean, black solid and mid grey about half`() {
+        assertEquals(0, dots(white, PrintStyle.SHADED))
+        assertEquals(200, dots(black, PrintStyle.SHADED))
+        val mid = dots(0xFF808080.toInt(), PrintStyle.SHADED)
+        assert(mid in 85..115) { "mid grey gave $mid of 200" }
+    }
+
+    @Test fun `shaded style prints two colours of different brightness at different densities`() {
+        val dark = dots(0xFF0000FF.toInt(), PrintStyle.SHADED)   // blue: grey 28
+        val light = dots(yellow, PrintStyle.SHADED)               // yellow: grey 226
+        assert(dark > 160) { "blue gave $dark" }
+        assert(light in 10..40) { "yellow gave $light" }
+    }
+
+    @Test fun `shaded style slider darkens and invert swaps`() {
+        val g = 0xFF808080.toInt()
+        assert(dots(g, PrintStyle.SHADED, threshold = 200) > dots(g, PrintStyle.SHADED, threshold = 128))
+        assert(dots(g, PrintStyle.SHADED, threshold = 60) < dots(g, PrintStyle.SHADED, threshold = 128))
+        assertEquals(200, dots(white, PrintStyle.SHADED, invert = true))
+        assertEquals(0, dots(black, PrintStyle.SHADED, invert = true))
+    }
+
+    @Test fun `shaded style is repeatable and never marks outside the logo`() {
+        val src = IntArray(20 * 10) { 0xFF000000.toInt() or (0x010101 * (it * 255 / 199)) }
+        val a = LogoBlob.printRows(src, 20, 10, 128, false, PrintStyle.SHADED)
+        assertEquals(a.toList(), LogoBlob.printRows(src, 20, 10, 128, false, PrintStyle.SHADED).toList())
+        val ox = (384 - 20) / 2
+        for (y in 0 until 10) for (x in 0 until 384) if (x < ox || x >= ox + 20) assertEquals(false, bit(a, x, y))
+    }
 }

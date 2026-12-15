@@ -26,6 +26,7 @@ data class LogoUiState(
     val draft: ByteArray?,
     val threshold: Int = 128,
     val invert: Boolean = false,
+    val printStyle: PrintStyle = LOGO_DEFAULT_STYLE,
     val nothingPrints: Boolean = false,
     /** Null until the first read of the store has finished. */
     val status: LogoStatus?,
@@ -43,6 +44,8 @@ data class LogoUiState(
     val canSend: Boolean get() = !busy && !sending && !encoding && draft != null && !draft.contentEquals(published)
 }
 
+/** A coloured logo prints whole in this style; the others are a choice on the screen. */
+val LOGO_DEFAULT_STYLE = PrintStyle.SOLID
 const val LOGO_THRESHOLD_MIN = 32
 const val LOGO_THRESHOLD_MAX = 224
 const val LOGO_UNREADABLE = "That image could not be read."
@@ -137,6 +140,11 @@ class LogoViewModel(
         reencode()
     }
 
+    fun setPrintStyle(value: PrintStyle) {
+        _state.update { it.copy(printStyle = value, error = null) }
+        reencode()
+    }
+
     /** Only the print rows change: the screen bytes are kept. A newer request cancels an older one. */
     private fun reencode() {
         val src = source ?: return
@@ -144,13 +152,14 @@ class LogoViewModel(
         // Captured now, so each request encodes the values it was made with.
         val threshold = _state.value.threshold
         val invert = _state.value.invert
+        val style = _state.value.printStyle
         encodeJob?.cancel()
         // Until this request's result is in the state, the previews show an older draft and Send must not publish it.
         _state.update { it.copy(encoding = true) }
         encodeJob = runScope.launch {
             try {
                 val result = withContext(worker) {
-                    val print = LogoBlob.printRows(src.print, src.pw, src.ph, threshold, invert)
+                    val print = LogoBlob.printRows(src.print, src.pw, src.ph, threshold, invert, style)
                     val area = src.pw * src.ph
                     val dots = LogoBlob.blackDots(print)
                     val nothing = dots * 100 < area || dots * 100 > area * 95

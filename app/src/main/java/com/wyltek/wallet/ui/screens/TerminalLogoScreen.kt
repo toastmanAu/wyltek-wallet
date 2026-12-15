@@ -28,6 +28,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -60,6 +63,7 @@ import com.wyltek.wallet.logo.LogoBlob
 import com.wyltek.wallet.logo.LogoImage
 import com.wyltek.wallet.logo.LogoPreview
 import com.wyltek.wallet.logo.LogoViewModel
+import com.wyltek.wallet.logo.PrintStyle
 import com.wyltek.wallet.logo.logoStatusText
 import com.wyltek.wallet.ui.theme.CardBackground
 import com.wyltek.wallet.ui.theme.CardBorder
@@ -69,6 +73,13 @@ import com.wyltek.wallet.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 
 private const val STATUS_POLL_MS = 5_000L
+
+/** Style, button label, and the one line shown under the buttons for the chosen style. */
+private val PRINT_STYLES = listOf(
+    Triple(PrintStyle.SOLID, "Solid", "Every coloured part prints black. Best for most logos."),
+    Triple(PrintStyle.THRESHOLD, "Light / dark", "Dark parts print, light parts do not. For a dark logo on a light background."),
+    Triple(PrintStyle.SHADED, "Shaded", "Colours print as fine dots, so lighter and darker parts stay different."),
+)
 
 private fun argbBitmap(argb: IntArray, w: Int, h: Int): ImageBitmap =
     Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
@@ -154,6 +165,24 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Receipt style", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    PRINT_STYLES.forEachIndexed { i, (style, label, _) ->
+                        SegmentedButton(
+                            selected = state.printStyle == style,
+                            onClick = { viewModel.setPrintStyle(style) },
+                            enabled = state.draft != null,
+                            shape = SegmentedButtonDefaults.itemShape(i, PRINT_STYLES.size),
+                        ) { Text(label) }
+                    }
+                }
+                Text(
+                    PRINT_STYLES.first { it.first == state.printStyle }.third,
+                    style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                )
+            }
+
             Column {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Lighter", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -176,7 +205,7 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
 
             if (state.nothingPrints) {
                 Text(
-                    "Almost nothing would print. Try the Lighter / Darker slider or Invert for print.",
+                    "Almost nothing would print. Try another receipt style, the Lighter / Darker slider or Invert for print.",
                     color = ErrorRed, style = MaterialTheme.typography.bodyMedium
                 )
             }

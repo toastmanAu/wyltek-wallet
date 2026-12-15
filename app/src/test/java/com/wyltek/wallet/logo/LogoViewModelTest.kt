@@ -112,7 +112,7 @@ class LogoViewModelTest {
         job.cancel()
         val src = ramp()
         fun idFor(t: Int) = LogoBlob.id(LogoBlob.assemble(LogoBlob.screenPixels(src.screen, 100, 20),
-            LogoBlob.printRows(src.print, 100, 20, t, false)))
+            LogoBlob.printRows(src.print, 100, 20, t, false, LOGO_DEFAULT_STYLE)))
         assertEquals(idFor(200), LogoBlob.id(v.state.value.draft!!))
         assertFalse("the superseded encode must never be shown", seen.contains(idFor(60)))
     }
@@ -181,6 +181,26 @@ class LogoViewModelTest {
     @Test fun thresholdIsClamped() = runTest {
         val v = vm(); v.setThreshold(0); assertEquals(32, v.state.value.threshold)
         v.setThreshold(999); assertEquals(224, v.state.value.threshold)
+    }
+
+    @Test fun aNewLogoStartsInTheSolidStyle() = runTest {
+        assertEquals(PrintStyle.SOLID, vm().state.value.printStyle)
+    }
+
+    @Test fun eachPrintStyleGivesItsOwnDraft_andSendPublishesTheOneShown() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        val src = ramp()
+        fun expected(style: PrintStyle) = LogoBlob.id(LogoBlob.assemble(LogoBlob.screenPixels(src.screen, 100, 20),
+            LogoBlob.printRows(src.print, 100, 20, 128, false, style)))
+        val seen = PrintStyle.values().map { style ->
+            v.setPrintStyle(style); advanceUntilIdle()
+            assertEquals(style, v.state.value.printStyle)
+            assertEquals(expected(style), LogoBlob.id(v.state.value.draft!!))
+            LogoBlob.id(v.state.value.draft!!)
+        }
+        assertEquals(3, seen.toSet().size)
+        v.send(); advanceUntilIdle()
+        assertEquals(expected(PrintStyle.SHADED), LogoBlob.id(v.state.value.published!!))
     }
 
     @Test fun invertChangesTheDraft() = runTest {
@@ -417,7 +437,7 @@ class LogoViewModelTest {
         assertEquals(0, files.writes)
         assertFalse(v.state.value.encoding)
         val src = ramp()
-        val expected = LogoBlob.assemble(LogoBlob.screenPixels(src.screen, 100, 20), LogoBlob.printRows(src.print, 100, 20, 200, false))
+        val expected = LogoBlob.assemble(LogoBlob.screenPixels(src.screen, 100, 20), LogoBlob.printRows(src.print, 100, 20, 200, false, LOGO_DEFAULT_STYLE))
         v.send(); advanceUntilIdle()
         assertArrayEquals(expected, store.publishedBlob())
     }

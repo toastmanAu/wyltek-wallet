@@ -56,27 +56,71 @@ object LogoBlob {
         return out
     }
 
-    /** Composites on white, grey = (77 R + 150 G + 29 B) shr 8, black when grey < threshold (xor invert). */
-    fun printRows(argb: IntArray, w: Int, h: Int, threshold: Int, invert: Boolean): ByteArray {
+    /**
+     * Composites on white, then decides each dot by [style]. [threshold] is the Lighter / Darker slider
+     * (higher = more black) and [invert] swaps black and white, in every style.
+     *  - THRESHOLD: grey = (77 R + 150 G + 29 B) shr 8, black when grey < threshold.
+     *  - SOLID: black when the pixel is not paper, whatever its colour: min(R, G, B) < solidCut(threshold).
+     *  - SHADED: the grey is shifted by the slider and turned into dots by Floyd-Steinberg error diffusion.
+     */
+    fun printRows(
+        argb: IntArray, w: Int, h: Int, threshold: Int, invert: Boolean, style: PrintStyle = PrintStyle.THRESHOLD,
+    ): ByteArray {
         require(w in 1..PRINT_W && h in 1..PRINT_H_MAX && argb.size == w * h) { "bad source size" }
         val rows = maxOf(h, PRINT_H_MIN)
         val out = ByteArray(PRINT_ROW_BYTES * rows)
         val ox = (PRINT_W - w) / 2
-        for (y in 0 until h) for (x in 0 until w) {
-            val p = argb[y * w + x]
+        fun mark(x: Int, y: Int) {
+            val col = ox + x
+            out[y * PRINT_ROW_BYTES + col / 8] =
+                (out[y * PRINT_ROW_BYTES + col / 8].toInt() or (0x80 shr (col % 8))).toByte()
+        }
+        // Per pixel after compositing on white: the grey level and the channel nearest black.
+        val grey = IntArray(w * h)
+        val minCh = IntArray(w * h)
+        for (i in argb.indices) {
+            val p = argb[i]
             val a = p ushr 24
             val r = (((p shr 16) and 0xFF) * a + 255 * (255 - a) + 127) / 255
             val g = (((p shr 8) and 0xFF) * a + 255 * (255 - a) + 127) / 255
             val b = ((p and 0xFF) * a + 255 * (255 - a) + 127) / 255
-            val grey = (77 * r + 150 * g + 29 * b) shr 8
-            if ((grey < threshold) != invert) {
-                val col = ox + x
-                out[y * PRINT_ROW_BYTES + col / 8] =
-                    (out[y * PRINT_ROW_BYTES + col / 8].toInt() or (0x80 shr (col % 8))).toByte()
+            grey[i] = (77 * r + 150 * g + 29 * b) shr 8
+            minCh[i] = minOf(r, g, b)
+        }
+        when (style) {
+            PrintStyle.THRESHOLD ->
+                for (y in 0 until h) for (x in 0 until w) if ((grey[y * w + x] < threshold) != invert) mark(x, y)
+            PrintStyle.SOLID -> {
+                val cut = solidCut(threshold)
+                for (y in 0 until h) for (x in 0 until w) if ((minCh[y * w + x] < cut) != invert) mark(x, y)
+            }
+            PrintStyle.SHADED -> {
+                // Sixteenths of a grey level, so the 7/3/5/1 split loses nothing.
+                val cur = IntArray(w + 2)
+                val next = IntArray(w + 2)
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        var v = (grey[y * w + x] + 128 - threshold).coerceIn(0, 255)
+                        if (invert) v = 255 - v
+                        val old = v * 16 + cur[x + 1]
+                        val black = old < 128 * 16
+                        if (black) mark(x, y)
+                        val e = (old - if (black) 0 else 255 * 16) / 16
+                        cur[x + 2] += e * 7
+                        next[x] += e * 3
+                        next[x + 1] += e * 5
+                        next[x + 2] += e
+                    }
+                    next.copyInto(cur)
+                    next.fill(0)
+                }
             }
         }
         return out
     }
+
+    /** SOLID's paper cut-off for a slider value: 32 -> 172, 128 -> 208, 224 -> 244 (off-white paper stays white). */
+    fun solidCut(threshold: Int): Int = 160 + threshold * 3 / 8
 
     /** Header + screen + print rows. Throws IllegalArgumentException on bad sizes. */
     fun assemble(screen: ByteArray, print: ByteArray): ByteArray {
@@ -120,6 +164,16 @@ object LogoBlob {
         b[off] = (v and 0xFF).toByte()
         b[off + 1] = (v shr 8).toByte()
     }
+}
+
+/** How the receipt version is made from the picked image. */
+enum class PrintStyle {
+    /** Everything that is not paper-white prints black: a clean silhouette of a coloured logo. */
+    SOLID,
+    /** Dark prints, light does not: for a dark logo on a light background. */
+    THRESHOLD,
+    /** Colours become patterns of dots, so lighter and darker areas stay distinct. */
+    SHADED,
 }
 
 /** Turns a finished blob back into ARGB pixels, for previews: what the terminal will show and print. */
