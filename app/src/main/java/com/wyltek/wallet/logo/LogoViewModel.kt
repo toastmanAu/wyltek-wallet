@@ -27,6 +27,8 @@ data class LogoUiState(
     val threshold: Int = 128,
     val invert: Boolean = false,
     val printStyle: PrintStyle = LOGO_DEFAULT_STYLE,
+    /** The receipt is made from its own picked image, not from the screen image. */
+    val separatePrintImage: Boolean = false,
     val nothingPrints: Boolean = false,
     /** Null until the first read of the store has finished. */
     val status: LogoStatus?,
@@ -78,6 +80,8 @@ class LogoViewModel(
 
     // The scaled source and its screen bytes stay in memory while the screen is open.
     private var source: LogoImage.Scaled? = null
+    /** A second image picked for the receipt only; null = the receipt is made from [source]. */
+    private var printSource: LogoImage.Scaled? = null
     private var screenBytes: ByteArray? = null
     private var encodeJob: Job? = null
 
@@ -130,6 +134,31 @@ class LogoViewModel(
         }
     }
 
+    /** Picks an image for the receipt only. Ignored until a screen image has been chosen. */
+    fun pickPrint(load: () -> LogoImage.Scaled?) {
+        if (source == null) return
+        runScope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            val scaled = withContext(worker) {
+                try { load() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            }
+            if (scaled == null) {
+                _state.update { it.copy(busy = false, error = LOGO_UNREADABLE) }
+                return@launch
+            }
+            printSource = scaled
+            _state.update { it.copy(busy = false, separatePrintImage = true) }
+            reencode()
+        }
+    }
+
+    /** Back to one image: the receipt is made from the screen image again. */
+    fun useSameImage() {
+        printSource = null
+        _state.update { it.copy(separatePrintImage = false, error = null) }
+        reencode()
+    }
+
     fun setThreshold(value: Int) {
         _state.update { it.copy(threshold = value.coerceIn(LOGO_THRESHOLD_MIN, LOGO_THRESHOLD_MAX), error = null) }
         reencode()
@@ -147,7 +176,7 @@ class LogoViewModel(
 
     /** Only the print rows change: the screen bytes are kept. A newer request cancels an older one. */
     private fun reencode() {
-        val src = source ?: return
+        val src = printSource ?: source ?: return
         val screen = screenBytes ?: return
         // Captured now, so each request encodes the values it was made with.
         val threshold = _state.value.threshold

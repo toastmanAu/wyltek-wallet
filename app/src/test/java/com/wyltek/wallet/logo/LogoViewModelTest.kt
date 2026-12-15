@@ -203,6 +203,55 @@ class LogoViewModelTest {
         assertEquals(expected(PrintStyle.SHADED), LogoBlob.id(v.state.value.published!!))
     }
 
+    private fun blobOf(screenSrc: LogoImage.Scaled, printSrc: LogoImage.Scaled) = LogoBlob.id(LogoBlob.assemble(
+        LogoBlob.screenPixels(screenSrc.screen, screenSrc.sw, screenSrc.sh),
+        LogoBlob.printRows(printSrc.print, printSrc.pw, printSrc.ph, 128, false, LOGO_DEFAULT_STYLE)))
+
+    @Test fun aSeparateReceiptImage_changesOnlyThePrintRows() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        assertFalse(v.state.value.separatePrintImage)
+        v.pickPrint { halfHalf() }; advanceUntilIdle()
+        assertTrue(v.state.value.separatePrintImage)
+        assertEquals(blobOf(ramp(), halfHalf()), LogoBlob.id(v.state.value.draft!!))
+        v.send(); advanceUntilIdle()
+        assertEquals(blobOf(ramp(), halfHalf()), LogoBlob.id(v.state.value.published!!))
+    }
+
+    @Test fun useSameImage_goesBackToOneImageForBoth() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        v.pickPrint { halfHalf() }; advanceUntilIdle()
+        v.useSameImage(); advanceUntilIdle()
+        assertFalse(v.state.value.separatePrintImage)
+        assertEquals(blobOf(ramp(), ramp()), LogoBlob.id(v.state.value.draft!!))
+    }
+
+    @Test fun anUnreadableReceiptImage_showsTheError_andKeepsWhatWasThere() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        v.pickPrint { null }; advanceUntilIdle()
+        assertEquals("That image could not be read.", v.state.value.error)
+        assertFalse(v.state.value.separatePrintImage)
+        assertFalse(v.state.value.busy)
+        assertEquals(blobOf(ramp(), ramp()), LogoBlob.id(v.state.value.draft!!))
+        v.pickPrint { halfHalf() }; advanceUntilIdle()
+        v.pickPrint { throw IllegalStateException("x") }; advanceUntilIdle()
+        assertTrue(v.state.value.separatePrintImage)
+        assertEquals(blobOf(ramp(), halfHalf()), LogoBlob.id(v.state.value.draft!!))
+    }
+
+    @Test fun aReceiptImageWithNoScreenImage_isIgnored() = runTest {
+        val v = vm(); v.pickPrint { halfHalf() }; advanceUntilIdle()
+        assertNull(v.state.value.draft)
+        assertFalse(v.state.value.separatePrintImage)
+    }
+
+    @Test fun aNewScreenImage_keepsTheSeparateReceiptImage() = runTest {
+        val v = vm(); v.pick { ramp() }; advanceUntilIdle()
+        v.pickPrint { halfHalf() }; advanceUntilIdle()
+        v.pick { uniform(0xFF2040C0.toInt()) }; advanceUntilIdle()
+        assertTrue(v.state.value.separatePrintImage)
+        assertEquals(blobOf(uniform(0xFF2040C0.toInt()), halfHalf()), LogoBlob.id(v.state.value.draft!!))
+    }
+
     @Test fun invertChangesTheDraft() = runTest {
         val v = vm(); v.pick { halfHalf() }; advanceUntilIdle()
         val id1 = LogoBlob.id(v.state.value.draft!!)

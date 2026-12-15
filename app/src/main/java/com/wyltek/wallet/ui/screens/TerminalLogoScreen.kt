@@ -95,6 +95,10 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
         if (uri != null) viewModel.pick { LogoImage.load(context.applicationContext, uri) }
     }
 
+    val printPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.pickPrint { LogoImage.load(context.applicationContext, uri) }
+    }
+
     // The terminal reports through the server thread, so ask again every few seconds while visible.
     var visible by remember { mutableStateOf(true) }
     LifecycleResumeEffect(Unit) {
@@ -162,6 +166,16 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
                         Image(printPreview, contentDescription = "Receipt preview", filterQuality = FilterQuality.None,
                             contentScale = ContentScale.FillBounds, modifier = Modifier.matchParentSize())
                     } else Text("No logo yet", color = Color.DarkGray, style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(
+                    onClick = { printPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    enabled = state.draft != null && !state.busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (state.separatePrintImage) "Choose another receipt image" else "Use a different image on the receipt") }
+                if (state.separatePrintImage) {
+                    TextButton(onClick = viewModel::useSameImage, modifier = Modifier.fillMaxWidth()) {
+                        Text("Use the same image as the screen")
+                    }
                 }
             }
 
