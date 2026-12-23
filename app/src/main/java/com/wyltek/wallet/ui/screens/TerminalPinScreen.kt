@@ -43,7 +43,6 @@ import com.wyltek.wallet.ownerpin.ownerPinProblem
 import com.wyltek.wallet.ownerpin.OwnerPinViewModel
 import com.wyltek.wallet.ownerpin.UnlockPurpose
 import com.wyltek.wallet.ownerpin.decidePinReveal
-import com.wyltek.wallet.ownerpin.ownerPinStatusText
 import com.wyltek.wallet.ui.security.SecureWindowEffect
 import com.wyltek.wallet.ui.security.rememberBiometricAuth
 import com.wyltek.wallet.ui.theme.CardBorder
@@ -99,6 +98,7 @@ fun TerminalPinScreen(onBack: () -> Unit, viewModel: OwnerPinViewModel) {
         }
     }
 
+    val waiting by rememberWaitingForTerminalText()
     val noPinYet = state.hasPin == false
     val editorOpen = state.editing || noPinYet
 
@@ -159,7 +159,7 @@ fun TerminalPinScreen(onBack: () -> Unit, viewModel: OwnerPinViewModel) {
                 }
             }
             state.error?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodyMedium) }
-            Text(ownerPinStatusText(state.status), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Text(com.wyltek.wallet.terminal.pinStatusLine(state.status, waiting), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         }
     }
 }

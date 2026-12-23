@@ -52,6 +52,7 @@ fun HomeScreen(
     onImportWallet: () -> Unit = {},
     onSettings: () -> Unit = {},
     onDao: () -> Unit = {},
+    onTerminal: () -> Unit = {},
     viewModel: WalletViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -171,6 +172,8 @@ fun HomeScreen(
                     onClearError = { viewModel.clearError() }
                 )
             } else {
+                // Skinned layouts place panels over artwork by position, so the card is shown on the plain layout only.
+                TerminalHomeCard(onOpen = onTerminal, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
                 DefaultPanelLayout(
                     uiState = uiState,
                     onSend = onSend,

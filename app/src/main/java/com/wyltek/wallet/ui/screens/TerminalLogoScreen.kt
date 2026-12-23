@@ -64,7 +64,7 @@ import com.wyltek.wallet.logo.LogoImage
 import com.wyltek.wallet.logo.LogoPreview
 import com.wyltek.wallet.logo.LogoViewModel
 import com.wyltek.wallet.logo.PrintStyle
-import com.wyltek.wallet.logo.logoStatusText
+import com.wyltek.wallet.logo.logoSendBlockedReason
 import com.wyltek.wallet.ui.theme.CardBackground
 import com.wyltek.wallet.ui.theme.CardBorder
 import com.wyltek.wallet.ui.theme.DarkSurface
@@ -89,6 +89,7 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var confirmRemove by remember { mutableStateOf(false) }
+    val waiting by rememberWaitingForTerminalText()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.pick { LogoImage.load(context.applicationContext, uri) }
@@ -227,6 +228,12 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
             Button(onClick = viewModel::send, enabled = state.canSend, modifier = Modifier.fillMaxWidth()) {
                 Text("Send to terminal")
             }
+            logoSendBlockedReason(state)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+            // Straight under Send, where the eye is after tapping it.
+            Text(
+                com.wyltek.wallet.terminal.logoStatusLine(state.status, nothingPublished = state.published == null, waiting = waiting),
+                style = MaterialTheme.typography.bodyMedium, color = TextSecondary
+            )
             TextButton(
                 onClick = { confirmRemove = true },
                 enabled = canRemove,
@@ -236,10 +243,6 @@ fun TerminalLogoScreen(onBack: () -> Unit, viewModel: LogoViewModel) {
             if (state.damaged) {
                 Text(LOGO_DAMAGED, color = ErrorRed, style = MaterialTheme.typography.bodyMedium)
             }
-            Text(
-                logoStatusText(state.status, nothingPublished = state.published == null),
-                style = MaterialTheme.typography.bodyMedium, color = TextSecondary
-            )
         }
     }
 

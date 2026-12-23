@@ -79,4 +79,40 @@ class WifiNetworksTest {
         assertEquals(0, signalBars(-95))
         assertTrue(signalBars(-60) in 2..3)
     }
+
+    // ── The terminal must land on the phone's network ──
+
+    @Test fun sameNetworkAsThePhoneGivesNoNote() {
+        assertNull(wifiMismatchNote("Shop WiFi", "Shop WiFi"))
+    }
+
+    @Test fun aDifferentNetworkNamesBothNetworks() {
+        val note = wifiMismatchNote("Guest", "Shop WiFi")!!
+        assertTrue(note.contains("\"Shop WiFi\""))
+        assertTrue(note.contains("\"Guest\""))
+    }
+
+    @Test fun noNoteWhenThePhonesNetworkIsUnknownOrNothingIsChosen() {
+        assertNull(wifiMismatchNote("Guest", null))
+        assertNull(wifiMismatchNote("", "Shop WiFi"))
+    }
+
+    @Test fun networkNamesAreComparedExactly() {
+        // Names are case sensitive: "shop" and "Shop" are two networks.
+        assertTrue(wifiMismatchNote("shop", "Shop") != null)
+    }
+
+    // ── Waiting for the terminal ──
+
+    @Test fun theWaitIsCalledSlowAfterAMinute() {
+        assertEquals(60L, PAIR_SLOW_SECONDS)
+    }
+
+    @Test fun theSlowWaitCountsOnlyWhileTheTerminalCouldAnswer() {
+        // The first of two codes only carries the Wi-Fi: the terminal cannot answer until the second is scanned.
+        assertTrue(pairWaitCounts(qrShown = true, splitQr = false, splitPage = 0))
+        assertFalse(pairWaitCounts(qrShown = true, splitQr = true, splitPage = 0))
+        assertTrue(pairWaitCounts(qrShown = true, splitQr = true, splitPage = 1))
+        assertFalse(pairWaitCounts(qrShown = false, splitQr = false, splitPage = 0))
+    }
 }

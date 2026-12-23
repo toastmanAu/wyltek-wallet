@@ -64,7 +64,10 @@ import com.wyltek.wallet.feedback.FeedbackViewModel
 import com.wyltek.wallet.feedback.MerchantProfile
 import com.wyltek.wallet.feedback.QType
 import com.wyltek.wallet.feedback.Question
+import com.wyltek.wallet.feedback.ANSWERS_SAVED_NOTE
 import com.wyltek.wallet.feedback.blockReason
+import com.wyltek.wallet.feedback.plainScale
+import com.wyltek.wallet.feedback.ratingChipLabel
 import com.wyltek.wallet.feedback.capText
 import com.wyltek.wallet.feedback.submitLabel
 import com.wyltek.wallet.feedback.submittedLine
@@ -200,7 +203,8 @@ private fun HeaderBlock(schema: FeedbackSchema) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(schema.title, style = MaterialTheme.typography.headlineSmall)
         Text(schema.intro, style = MaterialTheme.typography.bodyMedium)
-        Text(schema.scale, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text(plainScale(schema.scale), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text(ANSWERS_SAVED_NOTE, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
     }
 }
 
@@ -328,8 +332,8 @@ private fun ChipGroup(
             FilterChip(
                 selected = selected,
                 onClick = { onTap(opt, selected) },
-                label = { Text(opt) },
-                modifier = Modifier.semantics { contentDescription = "$description: $opt" },
+                label = { Text(ratingChipLabel(opt)) },
+                modifier = Modifier.semantics { contentDescription = "$description: ${ratingChipLabel(opt)}" },
             )
         }
     }

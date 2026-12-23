@@ -131,6 +131,8 @@ data class OnboardingUiState(
     val terminalFw: String? = null,
     /** Shown on Done when this run only set the PIN of an already paired terminal. */
     val doneNote: String? = null,
+    /** A terminal was paired before this run: the Wi-Fi step warns that a new code cuts it off ([PAIR_AGAIN_WARNING]). */
+    val alreadyPaired: Boolean = false,
 )
 
 private const val MAX_PROFILE_FIELD: Int = 64
@@ -336,6 +338,7 @@ class OnboardingViewModel(
             ownerPinLocked = ownerPinStored(),
             ownerPinChangeInSettings = ownerPinChangeInSettings(),
             entry = entry,
+            alreadyPaired = terminalPaired,
             accountNote = note,
             address = address,
             addressChangeNote = addressChangeNote(saved?.ckb_address, address),

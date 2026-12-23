@@ -5,7 +5,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-private const val SETUP_FIRST: String = "Finish terminal setup first (Settings → Set up terminal)."
+private const val SETUP_FIRST: String = "Finish terminal set-up first (Terminal → Set-up)."
 
 /** The one-line reason the Submit button is disabled, or null when it is enabled. */
 fun blockReason(block: SubmitBlock): String? = when (block) {
@@ -43,3 +43,15 @@ fun capText(input: String, max: Int = 2000): String {
     val cut: String = input.substring(0, max)
     return if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut.dropLast(1) else cut
 }
+
+/** The rating chip's stored value for "not observed". The questionnaire and the server keep this spelling. */
+const val RATING_NOT_OBSERVED = "N/O"
+private const val RATING_NOT_OBSERVED_LABEL = "Didn't use"
+
+/** What a rating chip shows; only the label changes, never the stored answer. */
+fun ratingChipLabel(option: String): String = if (option == RATING_NOT_OBSERVED) RATING_NOT_OBSERVED_LABEL else option
+
+/** The questionnaire's scale line with the chip's wording in place of "N/O". */
+fun plainScale(scale: String): String = scale.replace(RATING_NOT_OBSERVED, RATING_NOT_OBSERVED_LABEL)
+
+const val ANSWERS_SAVED_NOTE = "Your answers are saved on this phone as you go. You can stop and come back later."

@@ -47,3 +47,38 @@ fun signalBars(levelDbm: Int): Int = when {
     levelDbm >= -85 -> 1
     else -> 0
 }
+
+/**
+ * A note for the Wi-Fi step when the network picked for the terminal is not the one the phone is on. Only a note: one
+ * router often gives its 2.4 and 5 GHz bands two names, and those are the same network. Null when the names match,
+ * nothing is picked, or the phone's own network cannot be read.
+ */
+fun wifiMismatchNote(chosenSsid: String, phoneSsid: String?): String? {
+    if (chosenSsid.isEmpty() || phoneSsid == null || chosenSsid == phoneSsid) return null
+    return "This phone is on \"$phoneSsid\", not \"$chosenSsid\". The terminal can only reach this phone when both " +
+        "are on the same network. If these are two separate networks, pairing will not finish: pick the one this phone is on."
+}
+
+/** How long the pairing code may wait for the terminal before the wizard says something may be wrong. */
+const val PAIR_SLOW_SECONDS = 60L
+
+/**
+ * The slow-wait count runs only while the terminal could answer: a code is on show, and it is not the first of two
+ * (that one only carries the Wi-Fi; the terminal says hello after the second).
+ */
+fun pairWaitCounts(qrShown: Boolean, splitQr: Boolean, splitPage: Int): Boolean = qrShown && (!splitQr || splitPage > 0)
+
+const val PAIR_SLOW_NOTE =
+    "The terminal has not answered yet. If it scanned the code, it may not have joined the Wi-Fi. Check these:"
+
+/** Shown under "Having trouble?", and without asking once the wait is slow. */
+val PAIR_HINTS: List<String> = listOf(
+    "Make sure the phone and the terminal are on the same Wi-Fi network.",
+    "Check the Wi-Fi password is correct (go Back to change it).",
+    "Hold the phone 10 to 15 cm from the terminal's scanner.",
+)
+
+/** Shown on the Wi-Fi step of a shop whose terminal is already paired, before a new code can cut it off. */
+const val PAIR_AGAIN_WARNING =
+    "A terminal is already paired with this phone. When the new code appears, that terminal stops working with this " +
+        "phone until it scans the code. Go back if you did not mean to pair again."

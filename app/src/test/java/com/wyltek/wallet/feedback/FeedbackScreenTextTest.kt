@@ -9,7 +9,7 @@ import java.util.TimeZone
 class FeedbackScreenTextTest {
     @Test fun blockReasons() {
         assertNull(blockReason(SubmitBlock.NONE))
-        val setup = "Finish terminal setup first (Settings → Set up terminal)."
+        val setup = "Finish terminal set-up first (Terminal → Set-up)."
         assertEquals(setup, blockReason(SubmitBlock.NO_PROFILE))
         assertEquals(setup, blockReason(SubmitBlock.NO_TERMINAL))
         assertEquals(
@@ -62,5 +62,23 @@ class CapTextTest {
     @Test fun pairFullyInsideIsKept() {
         val s = "a".repeat(1998) + "😀" + "b"
         assertEquals(2000, capText(s).length)
+    }
+
+    @Test fun theNotObservedChipHasAPlainLabel() {
+        assertEquals("Didn't use", ratingChipLabel("N/O"))
+        assertEquals("3", ratingChipLabel("3"))
+    }
+
+    @Test fun theScaleLineUsesTheChipsWording() {
+        val scale = "Rating scale 1 = very poor • 5 = excellent • N/O = not observed or not applicable. Use N/O where you cannot judge an item."
+        assertEquals(
+            "Rating scale 1 = very poor • 5 = excellent • Didn't use = not observed or not applicable. " +
+                "Use Didn't use where you cannot judge an item.",
+            plainScale(scale)
+        )
+    }
+
+    @Test fun theFormSaysAnswersAreKept() {
+        assertEquals("Your answers are saved on this phone as you go. You can stop and come back later.", ANSWERS_SAVED_NOTE)
     }
 }

@@ -62,6 +62,12 @@ import com.wyltek.wallet.WyltekWalletApp
 import com.wyltek.wallet.onboarding.WizardStep
 import com.wyltek.wallet.onboarding.WifiChoice
 import com.wyltek.wallet.onboarding.WifiScanner
+import com.wyltek.wallet.onboarding.PAIR_AGAIN_WARNING
+import com.wyltek.wallet.onboarding.PAIR_HINTS
+import com.wyltek.wallet.onboarding.PAIR_SLOW_NOTE
+import com.wyltek.wallet.onboarding.PAIR_SLOW_SECONDS
+import com.wyltek.wallet.onboarding.pairWaitCounts
+import com.wyltek.wallet.onboarding.wifiMismatchNote
 import com.wyltek.wallet.onboarding.manualEntryOffered
 import com.wyltek.wallet.onboarding.preselectedSsid
 import com.wyltek.wallet.onboarding.selectJoinableNetworks
@@ -182,6 +188,7 @@ private fun StepScaffold(
     title: String,
     onBack: (() -> Unit)?,
     page: Color? = null,
+    backLabel: String = "Back",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
@@ -190,7 +197,7 @@ private fun StepScaffold(
             TopAppBar(
                 title = { Text(title, color = if (page != null) QrInk else Color.Unspecified) },
                 navigationIcon = {
-                    if (onBack != null) TextButton(onClick = onBack) { Text("Back", color = if (page != null) QrLink else NeonCyan) }
+                    if (onBack != null) TextButton(onClick = onBack) { Text(backLabel, color = if (page != null) QrLink else NeonCyan) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = page ?: DarkSurface)
             )
@@ -282,7 +289,7 @@ private fun WizardField(label: String, value: String, error: String?, onChange: 
 private fun DetailsStep(s: OnboardingUiState, onEdit: (String, String, String) -> Unit, onSave: () -> Unit, onClose: () -> Unit) {
     val d = s.details
     // No Back into wallet creation from here: the only way out is closing the wizard.
-    StepScaffold(title = "Shop details", onBack = onClose) {
+    StepScaffold(title = "Shop details", onBack = onClose, backLabel = "Close") {
         Text("The terminal shows these on its screen and receipts.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         s.addressChangeNote?.let { Text(it, color = WarningOrange, style = MaterialTheme.typography.bodyMedium) }
         WizardField("Your name", d.name, s.detailsErrors[FIELD_NAME]) { onEdit(it, d.businessName, d.location) }
@@ -393,7 +400,13 @@ private fun WifiStep(s: OnboardingUiState, onEdit: (String, String) -> Unit, onC
             "The terminal joins this network to reach this phone. The password stays on this phone only until the terminal is paired.",
             style = MaterialTheme.typography.bodyMedium, color = TextSecondary
         )
+        if (s.alreadyPaired) Text(PAIR_AGAIN_WARNING, style = MaterialTheme.typography.bodyMedium, color = WarningOrange)
         WifiNetworkPicker(ssid = s.wifi.ssid, onPick = { onEdit(it, s.wifi.password) })
+        // Read again whenever the choice changes; null (not on Wi-Fi, or not readable) shows nothing.
+        val phoneSsid = remember(s.wifi.ssid) { WifiScanner.currentSsid(context) }
+        wifiMismatchNote(s.wifi.ssid, phoneSsid)?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = WarningOrange)
+        }
         OutlinedTextField(
             value = s.wifi.password,
             onValueChange = { onEdit(s.wifi.ssid, it) },
@@ -548,6 +561,12 @@ private fun PairWindowEffects() {
 private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -> Unit) {
     PairWindowEffects()
     var trouble by remember { mutableStateOf(false) }
+    // Counted from when this code went on show; a new code (Back, then Continue) starts the wait again.
+    val counting = pairWaitCounts(s.qr != null, s.splitQr, s.splitPage)
+    var slow by remember(s.qr) { mutableStateOf(false) }
+    LaunchedEffect(s.qr, counting) {
+        if (counting) { kotlinx.coroutines.delay(PAIR_SLOW_SECONDS * 1000); slow = true }
+    }
     // A code on show turns the whole page white: on the dark page the scanner exposed for the dark surround and the
     // fine modules washed out (bench 2026-11-20: white page read first pass, dark page needed several).
     StepScaffold(title = "Pair the terminal", onBack = onBack, page = if (s.qr != null) Color.White else null) {
@@ -600,13 +619,10 @@ private fun PairStep(s: OnboardingUiState, vm: OnboardingViewModel, onBack: () -
                     Spacer(Modifier.width(8.dp))
                     Text("Waiting for the terminal…", style = MaterialTheme.typography.bodySmall, color = QrSoft)
                 }
-                TextButton(onClick = { trouble = !trouble }) { Text("Having trouble?", color = QrLink) }
-                if (trouble) {
-                    listOf(
-                        "Make sure the phone and the terminal are on the same Wi-Fi network.",
-                        "Check the Wi-Fi password is correct (go Back to change it).",
-                        "Hold the phone 10 to 15 cm from the terminal's scanner.",
-                    ).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = QrSoft) }
+                if (slow) Text(PAIR_SLOW_NOTE, style = MaterialTheme.typography.bodyMedium, color = QrInk)
+                else TextButton(onClick = { trouble = !trouble }) { Text("Having trouble?", color = QrLink) }
+                if (slow || trouble) {
+                    PAIR_HINTS.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = QrSoft) }
                 }
             }
             s.error != null -> {

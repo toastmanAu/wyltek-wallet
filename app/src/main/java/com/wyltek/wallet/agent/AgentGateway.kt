@@ -467,6 +467,8 @@ class AgentGateway(context: Context) : AgentDispatchPort {
         val reg = terminalAuth(token) ?: return TerminalNetworkResult.BadToken
         val served = effectiveAccountFor(reg.account, repository.getAllAccounts(), repository.getCurrentNetwork())
             ?: return TerminalNetworkResult.BadToken
+        // Only the paired terminal's token passes terminalAuth, so this is its check-in and no one else's.
+        com.wyltek.wallet.terminal.TerminalContact.heard(nowUnix, sourceIp, reg.tokenId)
         return TerminalNetworkResult.Ok(served.network)
     }
 

@@ -56,6 +56,15 @@ const val LOGO_REMOVE_FAILED = "The logo could not be removed. Try again."
 const val LOGO_READ_FAILED = "The saved logo could not be read."
 const val LOGO_DAMAGED = "The logo saved on this phone is damaged. Send it again."
 const val LOGO_STATUS_LOADING = "…"
+const val LOGO_CHOOSE_FIRST = "Choose an image first."
+const val LOGO_ALREADY_SENT = "This logo is already sent. Change something to send it again."
+
+/** Why Send is greyed out, when the reason will not pass by itself; null when Send works or work is under way. */
+fun logoSendBlockedReason(s: LogoUiState): String? = when {
+    s.canSend || s.busy || s.sending || s.encoding -> null
+    s.draft == null -> LOGO_CHOOSE_FIRST
+    else -> LOGO_ALREADY_SENT
+}
 
 private val HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 

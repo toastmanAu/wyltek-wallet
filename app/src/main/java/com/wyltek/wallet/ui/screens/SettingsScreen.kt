@@ -24,11 +24,8 @@ fun SettingsScreen(
     onRpcHealth: () -> Unit = {},
     onAgent: () -> Unit = {},
     onPrepaid: () -> Unit = {},
-    onFeedback: () -> Unit = {},
-    onSetupTerminal: () -> Unit = {},
-    onTerminalPin: () -> Unit = {},
-    onTerminalLogo: () -> Unit = {},
-    terminalPinMissing: Boolean = false,
+    onMarketplace: () -> Unit = {},
+    onTerminal: () -> Unit = {},
     viewModel: WalletViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -124,6 +121,12 @@ fun SettingsScreen(
                     onClick = onWatchOnly
                 )
                 SettingsItem(
+                    icon = Icons.Default.Store,
+                    title = "Marketplace",
+                    subtitle = "Browse and trade digital objects",
+                    onClick = onMarketplace
+                )
+                SettingsItem(
                     icon = Icons.Default.Info,
                     title = "About",
                     subtitle = "v0.1.0-dev"
@@ -145,31 +148,12 @@ fun SettingsScreen(
                 )
             }
 
-            SettingsSection(title = "Blackbox pilot") {
+            SettingsSection(title = "Blackbox terminal") {
                 SettingsItem(
                     icon = Icons.Default.PointOfSale,
-                    title = "Set up terminal",
-                    subtitle = "Pair a Blackbox terminal, or change its Wi-Fi and shop details",
-                    onClick = onSetupTerminal
-                )
-                SettingsItem(
-                    icon = Icons.Default.Lock,
-                    title = "Terminal PIN",
-                    subtitle = if (terminalPinMissing) "Set a PIN to protect the terminal's Settings"
-                    else "Show or change the PIN that opens the terminal's Settings",
-                    onClick = onTerminalPin
-                )
-                SettingsItem(
-                    icon = Icons.Default.Image,
-                    title = "Terminal logo",
-                    subtitle = "Your logo on the terminal's screen and receipts",
-                    onClick = onTerminalLogo
-                )
-                SettingsItem(
-                    icon = Icons.Default.Feedback,
-                    title = "Pilot feedback",
-                    subtitle = "Tell the team how the terminal worked for you",
-                    onClick = onFeedback
+                    title = "Terminal",
+                    subtitle = "Set-up, PIN, logo and pilot feedback",
+                    onClick = onTerminal
                 )
             }
         }

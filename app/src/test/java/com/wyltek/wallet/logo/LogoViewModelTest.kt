@@ -516,4 +516,27 @@ class LogoViewModelTest {
         assertEquals(0xFFFFFFFF.toInt(), p[px + 1])
         assertEquals(0xFFFFFFFF.toInt(), p[0])
     }
+
+    // ── Why "Send to terminal" is greyed out ──
+
+    @Test fun sendIsBlockedWithoutAnImageAndSaysSo() {
+        assertEquals(LOGO_CHOOSE_FIRST, logoSendBlockedReason(LogoUiState(draft = null, status = null)))
+    }
+
+    @Test fun sendIsBlockedForALogoAlreadySentAndSaysSo() {
+        val s = LogoUiState(draft = byteArrayOf(1, 2), status = null, published = byteArrayOf(1, 2))
+        assertEquals(LOGO_ALREADY_SENT, logoSendBlockedReason(s))
+    }
+
+    @Test fun aNewDraftHasNoBlockedReason() {
+        assertNull(logoSendBlockedReason(LogoUiState(draft = byteArrayOf(1, 2), status = null, published = byteArrayOf(9))))
+        assertNull(logoSendBlockedReason(LogoUiState(draft = byteArrayOf(1, 2), status = null)))
+    }
+
+    @Test fun workUnderWayShowsNoReason() {
+        // Busy, sending or encoding pass in a moment: no message flickers under the button.
+        assertNull(logoSendBlockedReason(LogoUiState(draft = null, status = null, busy = true)))
+        assertNull(logoSendBlockedReason(LogoUiState(draft = byteArrayOf(1), status = null, published = byteArrayOf(1), sending = true)))
+        assertNull(logoSendBlockedReason(LogoUiState(draft = byteArrayOf(1), status = null, published = byteArrayOf(1), encoding = true)))
+    }
 }

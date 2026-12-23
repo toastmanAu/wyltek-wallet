@@ -7,7 +7,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Store
+import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,9 +33,6 @@ import com.wyltek.wallet.feedback.FeedbackViewModel
 import com.wyltek.wallet.feedback.OkHttpFeedbackTransport
 import com.wyltek.wallet.logo.LogoViewModel
 import com.wyltek.wallet.ownerpin.OwnerPinViewModel
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.wyltek.wallet.WyltekWalletApp
 import com.wyltek.wallet.feedback.SecureKeyValueBlobs
 import com.wyltek.wallet.onboarding.SharedPrefsWizardFlags
@@ -48,6 +45,7 @@ sealed class Screen(val route: String, val label: String) {
     data object Marketplace : Screen("marketplace", "Market")
     data object Messages : Screen("messages", "Messages")
     data object Settings : Screen("settings", "Settings")
+    data object Terminal : Screen("terminal", "Terminal")
     data object Skins : Screen("skins", "Skins")
     data object PasskeySettings : Screen("passkey-settings", "Passkeys")
     data object WatchOnly : Screen("watch-only", "Watch-Only")
@@ -83,8 +81,8 @@ sealed class Screen(val route: String, val label: String) {
 
 private val bottomBarScreens = listOf(
     Screen.Home,
+    Screen.Terminal,
     Screen.Assets,
-    Screen.Marketplace,
     Screen.Messages,
     Screen.Settings
 )
@@ -135,7 +133,7 @@ fun AppNavigation(
                                     imageVector = when (screen) {
                                         Screen.Home -> Icons.Default.Home
                                         Screen.Assets -> Icons.Default.Image
-                                        Screen.Marketplace -> Icons.Default.Store
+                                        Screen.Terminal -> Icons.Default.PointOfSale
                                         Screen.Messages -> Icons.Default.Mail
                                         Screen.Settings -> Icons.Default.Settings
                                         else -> Icons.Default.Home
@@ -183,7 +181,22 @@ fun AppNavigation(
                         }
                     },
                     onDao = { navController.navigate(Screen.Dao.route) },
+                    onTerminal = {
+                        navController.navigate(Screen.Terminal.route) {
+                            popUpTo(Screen.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                     viewModel = viewModel
+                )
+            }
+            composable(Screen.Terminal.route) {
+                TerminalHubScreen(
+                    onSetup = { navController.navigate(Screen.Onboarding.route) },
+                    onPin = { navController.navigate(Screen.TerminalPin.route) },
+                    onLogo = { navController.navigate(Screen.TerminalLogo.route) },
+                    onFeedback = { navController.navigate(Screen.Feedback.route) },
                 )
             }
             composable(Screen.Assets.route) {
@@ -199,13 +212,6 @@ fun AppNavigation(
                 MessagesScreen(viewModel = viewModel)
             }
             composable(Screen.Settings.route) {
-                val appContext = LocalContext.current.applicationContext
-                // Read off the main thread (the first use builds the encrypted store); unknown counts as "set".
-                val terminalPinMissing by produceState(false) {
-                    value = withContext(Dispatchers.IO) {
-                        try { !(appContext as WyltekWalletApp).ownerPinStore.hasPin() } catch (_: Exception) { false }
-                    }
-                }
                 SettingsScreen(
                     onSkins = { navController.navigate(Screen.Skins.route) },
                     onPasskeys = { navController.navigate(Screen.PasskeySettings.route) },
@@ -214,16 +220,19 @@ fun AppNavigation(
                     onRpcHealth = { navController.navigate(Screen.RpcHealth.route) },
                     onAgent = { navController.navigate(Screen.Agent.route) },
                     onPrepaid = { navController.navigate(Screen.Prepaid.route) },
-                    onFeedback = { navController.navigate(Screen.Feedback.route) },
-                    onSetupTerminal = { navController.navigate(Screen.Onboarding.route) },
-                    onTerminalPin = { navController.navigate(Screen.TerminalPin.route) },
-                    onTerminalLogo = { navController.navigate(Screen.TerminalLogo.route) },
-                    terminalPinMissing = terminalPinMissing,
+                    onMarketplace = { navController.navigate(Screen.Marketplace.route) },
+                    onTerminal = {
+                        navController.navigate(Screen.Terminal.route) {
+                            popUpTo(Screen.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                     viewModel = viewModel
                 )
             }
             composable(Screen.Onboarding.route) {
-                // The auto-started wizard is the graph start (nothing below it); from Settings it sits on top.
+                // The auto-started wizard is the graph start (nothing below it); from the Terminal screen it sits on top.
                 val fromSettings = navController.previousBackStackEntry != null
                 OnboardingScreen(
                     entry = if (fromSettings) WizardEntry.SETTINGS else WizardEntry.AUTO,

@@ -1461,4 +1461,17 @@ class OnboardingViewModelTest {
         assertTrue(ports.minted.isEmpty())
         assertEquals("482915", ownerPin.pin())
     }
+
+    // ── Pairing again cuts off the terminal already paired: the wizard says so first ──
+
+    @Test fun aShopWithAPairedTerminalIsWarnedBeforeANewCode() = runTest {
+        store.savePairingTokenId("tid-A")
+        val v = atWifiWithExistingWallet()
+        assertTrue(v.state.value.alreadyPaired)
+    }
+
+    @Test fun aFirstSetUpCarriesNoPairAgainWarning() = runTest {
+        val v = atWifiWithExistingWallet()
+        assertFalse(v.state.value.alreadyPaired)
+    }
 }
